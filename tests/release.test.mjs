@@ -16,7 +16,7 @@ test('release CLI dry-run passes all checks', async () => {
   });
 
   const output = result.stdout + result.stderr;
-  assert.ok(output.includes('Ready to ship'), 'release CLI reports ready');
+  assert.ok(output.includes('Ready to ship'), `release CLI reports ready:\n${output}`);
   assert.ok(output.includes('checks passed'), 'all checks passed');
   assert.equal(result.code, 0, 'exit code 0');
 });

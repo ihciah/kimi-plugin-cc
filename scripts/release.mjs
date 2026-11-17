@@ -231,15 +231,23 @@ async function checkKimiCodePlugin() {
 }
 
 async function checkNpmPack() {
-  const { code, stdout, stderr } = await run('npm', ['pack', '--dry-run'], { allowError: true });
+  // --json: the human-readable file list is a notice-level log line, which
+  // vanishes under an inherited `npm_config_loglevel=silent` (`npm test --silent`).
+  const { code, stdout, stderr } = await run('npm', ['pack', '--dry-run', '--json'], { allowError: true });
   if (code !== 0) {
     throw new Error('npm pack dry-run failed: ' + stderr);
   }
 
+  let packed;
+  try {
+    packed = JSON.parse(stdout)[0].files.map((f) => path.basename(f.path));
+  } catch (e) {
+    throw new Error('npm pack --json output unreadable: ' + e.message);
+  }
+
   // Verify key files would be included
-  const packOutput = stdout + stderr;
   const mustInclude = ['broker.mjs', 'commands.mjs', 'coder.md', 'plugin.json', '.env.example'];
-  const missing = mustInclude.filter((f) => !packOutput.includes(f));
+  const missing = mustInclude.filter((f) => !packed.includes(f));
   if (missing.length > 0) {
     throw new Error('npm pack would exclude: ' + missing.join(', '));
   }
