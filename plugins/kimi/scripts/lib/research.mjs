@@ -1,5 +1,9 @@
-import { readFile } from 'node:fs/promises';
 import { warn } from './warn.mjs';
+import { timedFetch } from './http.mjs';
+import { timeoutMs as configuredTimeout } from './timeouts.mjs';
+
+const deepResearchTimeoutMs = () => configuredTimeout('KIMI_DEEP_RESEARCH_TIMEOUT_MS');
+const httpTimeoutMs = () => configuredTimeout('KIMI_HTTP_TIMEOUT_MS');
 
 // 4KB default research cap (K3 1M context); override with
 // KIMI_CTX_CAP_RESEARCH_BYTES.
@@ -64,7 +68,7 @@ export async function researchTopics(topics) {
 
   const query = topics.join(' ');
   try {
-    const res = await fetch('https://api.tavily.com/search', {
+    const res = await timedFetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -102,8 +106,10 @@ export async function deepResearch(topics) {
     return '';
   }
 
-  const timeoutMs = Number(process.env.KIMI_DEEP_RESEARCH_TIMEOUT_MS || 4 * 60 * 1000);
+  const timeoutMs = deepResearchTimeoutMs();
   const deadline = Date.now() + timeoutMs;
+  // Each request is capped by the HTTP timeout AND the remaining budget.
+  const budget = () => Math.max(1, Math.min(httpTimeoutMs(), deadline - Date.now()));
   const headers = {
     'Content-Type': 'application/json',
     'Authorization': `Bearer ${apiKey}`,
@@ -111,14 +117,14 @@ export async function deepResearch(topics) {
 
   try {
     // 1. Create the research task
-    const createRes = await fetch('https://api.tavily.com/research', {
+    const createRes = await timedFetch('https://api.tavily.com/research', {
       method: 'POST',
       headers,
       body: JSON.stringify({
         query: `${topics.join(' ')} — best practices, pitfalls, and current recommendations`,
         model: 'auto',
       }),
-    });
+    }, budget());
     const created = await createRes.json();
     const requestId = created.request_id;
     if (!requestId) {
@@ -130,7 +136,7 @@ export async function deepResearch(topics) {
     let delay = 2000;
     while (Date.now() < deadline) {
       await new Promise((r) => setTimeout(r, Math.min(delay, Math.max(0, deadline - Date.now()))));
-      const statusRes = await fetch(`https://api.tavily.com/research/${requestId}`, { headers });
+      const statusRes = await timedFetch(`https://api.tavily.com/research/${requestId}`, { headers }, budget());
       const task = await statusRes.json();
       const status = task.status || '';
       if (status === 'completed') {
@@ -194,7 +200,7 @@ export async function crawlDocs(url, instruction) {
   }
 
   try {
-    const res = await fetch('https://api.tavily.com/crawl', {
+    const res = await timedFetch('https://api.tavily.com/crawl', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

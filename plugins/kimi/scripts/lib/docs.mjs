@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { warn } from './warn.mjs';
+import { timedFetch } from './http.mjs';
 import { context7Docs } from './context7.mjs';
 
 // 8KB default cap for external docs (K3 1M context); override with
@@ -111,7 +112,7 @@ async function resolveDocsUrl(packageName) {
 }
 
 async function firecrawlExtract(url, apiKey) {
-  const res = await fetch('https://api.firecrawl.dev/v1/scrape', {
+  const res = await timedFetch('https://api.firecrawl.dev/v1/scrape', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },
     body: JSON.stringify({
@@ -134,7 +135,7 @@ async function tavilySearchDocs(packageName) {
   }
 
   try {
-    const res = await fetch('https://api.tavily.com/search', {
+    const res = await timedFetch('https://api.tavily.com/search', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({

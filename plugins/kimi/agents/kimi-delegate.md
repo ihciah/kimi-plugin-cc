@@ -52,14 +52,17 @@ color: blue
 
 ## Broker Invocation Builder
 
+Prompts go in on **stdin or from a file** (`--prompt-file -` / `--prompt-file <path>`), never inlined
+into `--prompt "..."` when they contain a diff, a spec or anything user-written: quotes break the
+shell, and Linux caps a single argument at 128KB.
+
 ### For `/kimi:crank`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs dispatch \
-  --prompt "$(cat <<'EOF'
-<task-content>
-EOF
-)" \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" dispatch \
+  --prompt-file "<task-path>" \
+  --task-path "<task-path>" \
+  --touches-paths "<csv-from-spec>" \
   --role coder \
   --session-id "<id>" \
   --mode crank \
@@ -70,29 +73,31 @@ EOF
 ### For `/kimi:review`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs dispatch \
-  --prompt "Review the following diff and return structured findings.\n\n$(cat /tmp/kimi-review-diff.patch)" \
-  --role explore \
-  --session-id "<id>" \
-  --mode review \
-  ${BACKGROUND:+--background}
+{ cat "${CLAUDE_PLUGIN_ROOT}/prompts/review.md"; echo; echo '## Diff under review'; echo; git diff HEAD; } |
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" dispatch \
+    --prompt-file - \
+    --role explore \
+    --session-id "<id>" \
+    --mode review \
+    ${BACKGROUND:+--background}
 ```
 
 ### For `/kimi:challenge`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs dispatch \
-  --prompt "Challenge this diff: ..." \
-  --role explore \
-  --session-id "<id>" \
-  --mode challenge \
-  ${BACKGROUND:+--background}
+{ cat "${CLAUDE_PLUGIN_ROOT}/prompts/challenge.md"; echo; echo '## Diff under review'; echo; git diff "<base>"...HEAD; } |
+  node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" dispatch \
+    --prompt-file - \
+    --role explore \
+    --session-id "<id>" \
+    --mode challenge \
+    ${BACKGROUND:+--background}
 ```
 
 ### For `/kimi:explore`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs dispatch \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" dispatch \
   --prompt "Analyze the codebase at $(pwd). Follow the explore prompt template." \
   --role explore \
   --session-id "<id>" \
@@ -103,29 +108,34 @@ node plugins/kimi/scripts/broker.mjs dispatch \
 ### For `/kimi:plan`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs dispatch \
-  --prompt "Create an implementation plan for: <feature>. Context: ..." \
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" dispatch \
+  --prompt-file - \
   --role coder \
   --session-id "<id>" \
-  --mode plan
+  --mode plan <<'KIMI_PROMPT'
+Create an implementation plan for: <feature>
+
+## Context
+<gathered context>
+KIMI_PROMPT
 ```
 
 ### For `/kimi:status`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs status [--session-id <id>]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" status [--session-id <id>]
 ```
 
 ### For `/kimi:result`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs result [--session-id <id>] [--raw]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" result [--session-id <id>] [--raw]
 ```
 
 ### For `/kimi:cancel`
 
 ```bash
-node plugins/kimi/scripts/broker.mjs cancel [--session-id <id>]
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" cancel [--session-id <id>]
 ```
 
 ---

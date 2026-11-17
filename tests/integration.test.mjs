@@ -2,10 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
-import { startBackground, cancelSession, getSessionsDir } from '../plugins/kimi/scripts/lib/job-control.mjs';
+import { startBackground, cancelSession } from '../plugins/kimi/scripts/lib/job-control.mjs';
 import { readMeta } from '../plugins/kimi/scripts/lib/state.mjs';
 import { discoverContext } from '../plugins/kimi/scripts/lib/context.mjs';
 import { preflight } from '../plugins/kimi/scripts/lib/preflight.mjs';
@@ -125,6 +124,7 @@ test('startBackground close-handler marks failed and preserves envelope on non-z
       tag: 'failtest',
       touchesPaths: ['src/a.py'],
       baselineSha: 'def456',
+      repoPath: tmpPlugin, // never resolve to (and write into) the cwd repo
       spawnFn: fakeSpawn,
     });
 

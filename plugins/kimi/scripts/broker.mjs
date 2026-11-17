@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 import { readFile, access } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
 import path from 'node:path';
-import { getHandler, listCommands } from './lib/commands.mjs';
+import { fileURLToPath } from 'node:url';
+import { getHandler } from './lib/commands.mjs';
 
 // Locate .env: cwd first (historic behavior), then walk UP toward the git
 // repo root so invoking the broker from a subdirectory still finds it.
@@ -29,41 +31,72 @@ async function findEnvFile() {
   }
 }
 
-// Load .env if present (Node 20+ --env-file is preferred, but this works everywhere)
-async function loadEnv() {
-  try {
-    const data = await readFile(await findEnvFile() || '.env', 'utf-8');
-    for (const line of data.split('\n')) {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) continue;
-      const eq = trimmed.indexOf('=');
-      if (eq === -1) continue;
-      const key = trimmed.slice(0, eq).trim();
-      let value = trimmed.slice(eq + 1).trim();
-      // Remove surrounding quotes
-      if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
-        value = value.slice(1, -1);
-      }
-      if (key && process.env[key] === undefined) {
-        process.env[key] = value;
-      }
-    }
-  } catch {
-    // .env not found — ignore
-  }
+/**
+ * .env keys the broker will import. A repo's .env is UNTRUSTED input (you
+ * may run the plugin in a freshly cloned repo), and everything in
+ * process.env is inherited by git and kimi child processes — so only API
+ * keys and numeric/enum tuning knobs are accepted. Anything that names a
+ * command or a path (KIMI_NOTIFY_CMD, CODEX_CMD, KIMI_CLI_BIN,
+ * KIMI_PLUGIN_DATA, KIMI_CODE_HOME, NODE_OPTIONS, GIT_*, DYLD_*, ...) must
+ * come from the real environment.
+ */
+export const ENV_FILE_ALLOWLIST = [
+  /^(TAVILY|FIRECRAWL|EXA|CONTEXT7)_API_KEY$/,
+  /^KIMI_(DISPATCH|IDLE|DEEP_RESEARCH|REVIEW_GATE|HTTP|GIT_FETCH|CODEX)_TIMEOUT_MS$/,
+  /^KIMI_CTX_CAP_[A-Z_]+_BYTES$/,
+  /^KIMI_COST_PER_1M_(INPUT|OUTPUT|CACHED)$/,
+  /^KIMI_(MAX_COST_USD|RETRY_BACKOFF_MS|PROMPT_ARG_MAX_BYTES|REVIEW_GATE_MAX_BLOCKS)$/,
+  /^KIMI_(DOCS_PROVIDER|EFFORT_DEFAULTS|REVIEW_GATE_MODEL)$/,
+];
+
+export function envKeyAllowed(key) {
+  return ENV_FILE_ALLOWLIST.some((re) => re.test(key));
 }
 
-await loadEnv();
+// Load .env if present (Node 20+ --env-file is preferred, but this works everywhere)
+async function loadEnv() {
+  const file = await findEnvFile();
+  if (!file) return;
+  let data;
+  try {
+    data = await readFile(file, 'utf-8');
+  } catch {
+    return;
+  }
+  const ignored = [];
+  for (const line of data.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const eq = trimmed.indexOf('=');
+    if (eq === -1) continue;
+    const key = trimmed.slice(0, eq).replace(/^export\s+/, '').trim();
+    let value = trimmed.slice(eq + 1).trim();
+    // Remove surrounding quotes
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1);
+    }
+    if (!key || process.env[key] !== undefined) continue;
+    if (!envKeyAllowed(key)) {
+      ignored.push(key);
+      continue;
+    }
+    process.env[key] = value;
+  }
+  if (ignored.length && process.env.KIMI_ENV_DEBUG) {
+    process.stderr.write(`[broker] ignored non-allowlisted .env keys: ${ignored.join(', ')}\n`);
+  }
+}
 
 function usage(exitCode = 1) {
   console.log(`Usage: broker.mjs <command> [options]
 Commands:
   doctor             verify Kimi Code 0.x binary, config, auth, MCPs, and role prompts
-  dispatch --prompt <text> [--role coder|explore] [--background] [--model] [--session-id] [--mode]
+  dispatch (--prompt <text> | --prompt-file <path|->) [--role coder|explore] [--background] [--model] [--session-id] [--mode]
            [--effort low|medium|high|xhigh|max] [--max-cost <usd>]
            [--auto-commit on|off|on-clean] [--force-dispatch] [--skip-preflight] [--no-context]
            [--plan-review] [--diff-review] [--tag <tag>] [--touches-paths <csv>]
            [--no-docs] [--docs-provider context7|firecrawl] [--research] [--deep-research] [--patterns] [--force-commit] [--resume] [--force-resume]
+           [--continue-session <id>]
   status [--session-id <id>]
   result [--session-id <id>] [--raw]
   cancel [--session-id <id>]
@@ -104,7 +137,21 @@ const DISPATCH_FLAGS = [
   'skip_preflight', 'no_context', 'plan_review', 'diff_review', 'tag',
   'touches_paths', 'no_docs', 'docs_provider', 'research', 'deep_research',
   'patterns', 'force_commit', 'resume', 'force_resume', 'fresh', 'task_path',
+  'prompt_file', 'continue_session',
 ];
+
+// batch/next dispatch one session per task — a fixed --session-id would be
+// shared by every task, so it is not accepted there.
+const TASK_DISPATCH_FLAGS = DISPATCH_FLAGS.filter((f) => !['session_id', 'prompt', 'prompt_file', 'continue_session'].includes(f));
+
+// Flags that never take a value. Every other flag consumes the next argv
+// entry as its value even when it starts with "--" (a prompt or diff may).
+const BOOLEAN_FLAGS = new Set([
+  'background', 'force_dispatch', 'skip_preflight', 'no_context', 'plan_review',
+  'diff_review', 'no_docs', 'research', 'deep_research', 'patterns', 'force_commit',
+  'resume', 'force_resume', 'fresh', 'raw', 'verbose', 'restore', 'list', 'check',
+  'yes', 'enable', 'disable', 'help',
+]);
 
 const KNOWN_FLAGS = {
   dispatch: DISPATCH_FLAGS,
@@ -120,8 +167,8 @@ const KNOWN_FLAGS = {
   'latest-session': [],
   watch: ['session_id', 'verbose'],
   report: ['since', 'tag', 'format'],
-  batch: [...DISPATCH_FLAGS, 'max_parallel'],
-  next: [...DISPATCH_FLAGS, 'tasks_dir'],
+  batch: [...TASK_DISPATCH_FLAGS, 'max_parallel'],
+  next: [...TASK_DISPATCH_FLAGS, 'tasks_dir'],
   telemetry: ['session_id'],
   checkpoint: ['session_id', 'restore', 'list'],
   monitor: ['task_path', 'check'],
@@ -150,6 +197,11 @@ function levenshtein(a, b) {
   return dp[m][n];
 }
 
+// Every known non-boolean flag takes a value, even one starting with "--".
+const KNOWN_VALUE_FLAGS = new Set(
+  Object.values(KNOWN_FLAGS).flat().filter((f) => !BOOLEAN_FLAGS.has(f)),
+);
+
 function validateFlags(cmd, args) {
   const known = KNOWN_FLAGS[cmd];
   if (!known) return;
@@ -169,15 +221,34 @@ function validateFlags(cmd, args) {
   }
 }
 
-function parseArgs(argv) {
+export function parseArgs(argv) {
   const args = {};
   const positional = [];
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith('--')) {
-      const key = a.slice(2).replace(/-/g, '_');
+    if (a === '--') {
+      positional.push(...argv.slice(i + 1));
+      break;
+    }
+    if (a.startsWith('--') && a.length > 2) {
+      const body = a.slice(2);
+      const eq = body.indexOf('=');
+      if (eq !== -1) {
+        // --key=value: the value is taken verbatim (may be empty or start with --)
+        args[body.slice(0, eq).replace(/-/g, '_')] = body.slice(eq + 1);
+        continue;
+      }
+      const key = body.replace(/-/g, '_');
       const next = argv[i + 1];
-      if (next !== undefined && !next.startsWith('--')) {
+      if (BOOLEAN_FLAGS.has(key)) {
+        // Booleans never swallow the next token, except an explicit true/false.
+        if (next === 'true' || next === 'false') {
+          args[key] = next;
+          i++;
+        } else {
+          args[key] = true;
+        }
+      } else if (next !== undefined && (!next.startsWith('--') || KNOWN_VALUE_FLAGS.has(key))) {
         args[key] = next;
         i++;
       } else {
@@ -191,6 +262,7 @@ function parseArgs(argv) {
 }
 
 async function main() {
+  await loadEnv();
   const { positional, args } = parseArgs(process.argv.slice(2));
   const cmd = positional[0];
 
@@ -209,7 +281,18 @@ async function main() {
   await handler(args, positional);
 }
 
-main().catch((err) => {
-  console.error(err.message);
-  process.exit(1);
-});
+// Run only as a CLI — importing this module (tests) must not execute it.
+function isMainModule() {
+  try {
+    return !!process.argv[1] && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+
+if (isMainModule()) {
+  main().catch((err) => {
+    console.error(err.message);
+    process.exit(1);
+  });
+}

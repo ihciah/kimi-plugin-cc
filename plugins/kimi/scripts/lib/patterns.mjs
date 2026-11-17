@@ -1,4 +1,5 @@
 import { warn } from './warn.mjs';
+import { timedFetch } from './http.mjs';
 
 // 6KB default patterns cap (K3 1M context); override with
 // KIMI_CTX_CAP_PATTERNS_BYTES.
@@ -21,7 +22,7 @@ export async function searchPatterns(keywords) {
 
   const query = keywords.join(' ');
   try {
-    const res = await fetch('https://api.exa.ai/search', {
+    const res = await timedFetch('https://api.exa.ai/search', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

@@ -1,35 +1,18 @@
-import { execFile } from 'node:child_process';
 import { writeFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { gitOut, remoteGitOpts } from './exec.mjs';
+import { getSessionDir } from './paths.mjs';
 import { warn } from './warn.mjs';
 
-function getPluginRoot() {
-  return process.env.KIMI_PLUGIN_DATA
-    ? path.join(process.env.KIMI_PLUGIN_DATA)
-    : path.join(process.env.HOME, '.kimi-plugin-cc');
-}
-
-function runGit(args, cwd) {
-  return new Promise((resolve, reject) => {
-    // Large diffs are the norm for cranks — the 1MB default silently
-    // truncated them. Reject on ANY non-zero exit/kill; callers decide how
-    // to degrade (and must warn when they fall back to '').
-    execFile('git', args, { cwd, encoding: 'utf-8', maxBuffer: 64 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) {
-        reject(new Error(stderr || err.message));
-      } else {
-        resolve(stdout);
-      }
-    });
-  });
-}
+export { findRepoRoot } from './workspace.mjs';
 
 /** Degrade a git failure to '' for diff capture, but never silently. */
-async function diffOrEmpty(promise) {
+async function diffOrEmpty(promise, repoPath) {
   try {
     return await promise;
   } catch (e) {
-    await warn('git', e, 'warning');
+    await warn('git', e, 'warning', repoPath);
     return '';
   }
 }
@@ -38,11 +21,11 @@ async function diffOrEmpty(promise) {
  * Capture pre/post diff for a session.
  */
 export async function captureDiff(sessionId, phase, repoPath = process.cwd()) {
-  const sessDir = path.join(getPluginRoot(), 'sessions', sessionId);
+  const sessDir = getSessionDir(sessionId);
   await mkdir(sessDir, { recursive: true });
 
-  const diff = await diffOrEmpty(runGit(['diff', 'HEAD'], repoPath));
-  const status = await diffOrEmpty(runGit(['status', '--short'], repoPath));
+  const diff = await diffOrEmpty(gitOut(['diff', 'HEAD'], repoPath), repoPath);
+  const status = await diffOrEmpty(gitOut(['status', '--short'], repoPath), repoPath);
 
   await writeFile(path.join(sessDir, `${phase}.diff`), diff);
   await writeFile(path.join(sessDir, `${phase}.status`), status);
@@ -53,95 +36,102 @@ export async function captureDiff(sessionId, phase, repoPath = process.cwd()) {
  * so callers can surface the error instead of emitting an empty diff.
  */
 export async function getBranchDiff(baseRef, repoPath = process.cwd()) {
-  return runGit(['diff', `${baseRef}...HEAD`], repoPath);
+  return gitOut(['diff', `${baseRef}...HEAD`], repoPath);
 }
 
 /**
  * Get diff of uncommitted changes.
  */
 export async function getWorkingDiff(repoPath = process.cwd()) {
-  return diffOrEmpty(runGit(['diff'], repoPath));
+  return diffOrEmpty(gitOut(['diff'], repoPath), repoPath);
 }
 
 /**
- * Find the repository root.
- */
-export async function findRepoRoot(start = process.cwd()) {
-  try {
-    const out = await runGit(['rev-parse', '--show-toplevel'], start);
-    return out.trim();
-  } catch {
-    return start;
-  }
-}
-
-/**
- * Get current branch name.
+ * Current branch name, or null on a detached HEAD / outside a repo.
  */
 export async function getCurrentBranch(repoPath = process.cwd()) {
   try {
-    const out = await runGit(['rev-parse', '--abbrev-ref', 'HEAD'], repoPath);
-    return out.trim();
+    const name = (await gitOut(['rev-parse', '--abbrev-ref', 'HEAD'], repoPath)).trim();
+    return name && name !== 'HEAD' ? name : null;
   } catch {
-    return 'main';
+    return null;
   }
 }
 
 /**
- * Fetch origin and compare touches_paths for divergence.
+ * Filesystem-safe cache key for a branch: `feature/x` must not become a
+ * nested path (the write would fail and silently disable the check).
+ */
+export function branchCacheName(branch) {
+  const safe = branch.replace(/[^A-Za-z0-9._-]/g, '_').slice(0, 80);
+  const hash = crypto.createHash('sha1').update(branch).digest('hex').slice(0, 8);
+  return `origin-${safe}-${hash}.json`;
+}
+
+/**
+ * Fetch origin and report whether ORIGIN moved on any of touchesPaths since
+ * the local branch forked from it — i.e. whether a crank on these paths would
+ * build on stale code.
+ *
+ * Direction matters: `git diff local...origin` is origin's changes since the
+ * merge base. Local-only (unpushed) commits are the user's own work and are
+ * NOT divergence.
  *
  * @param {string[]} touchesPaths
  * @param {string} repoPath
  * @returns {Promise<{diverged: boolean, conflicting_paths: string[], origin_sha: string}>}
  */
 export async function fetchAndCompare(touchesPaths, repoPath = process.cwd()) {
-  const branch = await getCurrentBranch(repoPath);
-  const stateDir = path.join(repoPath, '.kimi', 'state');
-  await mkdir(stateDir, { recursive: true });
+  const none = (originSha = '') => ({ diverged: false, conflicting_paths: [], origin_sha: originSha });
 
-  const stateFile = path.join(stateDir, `origin-${branch}.json`);
-  let cached;
+  const branch = await getCurrentBranch(repoPath);
+  if (!branch) return none(); // detached HEAD — no upstream to compare against
+
+  const stateDir = path.join(repoPath, '.kimi', 'state');
+  const stateFile = path.join(stateDir, branchCacheName(branch));
+  let cached = null;
   try {
     cached = JSON.parse(await readFile(stateFile, 'utf-8'));
-  } catch {
-    cached = null;
-  }
+  } catch { /* no cache yet */ }
 
-  const now = Date.now();
-  const stale = !cached || (now - new Date(cached.fetched_at).getTime() > 60000);
+  const stale = !cached || (Date.now() - new Date(cached.fetched_at).getTime() > 60000);
 
-  let originSha;
+  let originSha = cached?.origin_sha || '';
   if (stale) {
     try {
-      await runGit(['fetch', 'origin', branch], repoPath);
-      originSha = (await runGit(['rev-parse', `origin/${branch}`], repoPath)).trim();
-      await writeFile(stateFile, JSON.stringify({ branch, origin_sha: originSha, fetched_at: new Date().toISOString() }, null, 2));
+      await gitOut(['fetch', '--quiet', 'origin', branch], repoPath, remoteGitOpts());
+      originSha = (await gitOut(['rev-parse', '--verify', `origin/${branch}^{commit}`], repoPath)).trim();
     } catch (e) {
-      await warn('git', e, 'warning');
-      originSha = cached?.origin_sha || '';
+      await warn('git', e, 'warning', repoPath);
     }
-  } else {
-    originSha = cached.origin_sha;
+    if (originSha) {
+      // Cache write failure must not discard the sha we just resolved.
+      try {
+        await mkdir(stateDir, { recursive: true });
+        await writeFile(stateFile, JSON.stringify({ branch, origin_sha: originSha, fetched_at: new Date().toISOString() }, null, 2));
+      } catch (e) {
+        await warn('git', e, 'info', repoPath);
+      }
+    }
   }
 
-  if (!originSha) {
-    return { diverged: false, conflicting_paths: [], origin_sha: '' };
-  }
+  if (!originSha) return none();
 
-  const localSha = (await runGit(['rev-parse', 'HEAD'], repoPath).catch(() => '')).trim();
-  if (localSha === originSha) {
-    return { diverged: false, conflicting_paths: [], origin_sha: originSha };
+  let localSha = '';
+  try {
+    localSha = (await gitOut(['rev-parse', 'HEAD'], repoPath)).trim();
+  } catch {
+    return none(originSha);
   }
+  if (localSha === originSha) return none(originSha);
 
   const conflicting = [];
   for (const tp of touchesPaths) {
     try {
-      const diff = await runGit(['diff', `${originSha}...${localSha}`, '--', tp], repoPath);
-      if (diff.trim()) {
-        conflicting.push(tp);
-      }
+      const diff = await gitOut(['diff', '--name-only', `${localSha}...${originSha}`, '--', tp], repoPath);
+      if (diff.trim()) conflicting.push(tp);
     } catch (e) {
-      await warn('git', e, 'info');
+      await warn('git', e, 'info', repoPath);
     }
   }
 

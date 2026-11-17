@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
- * Basic lint: verify all .mjs files parse correctly.
+ * Zero-dependency lint for the plugin's .mjs sources:
+ *   1. every file parses (`node --check`)
+ *   2. no unused imports (named, default or namespace bindings)
+ *   3. no dynamic `await import('node:...')` of a builtin — import it statically
  */
-import { readdir } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -33,6 +36,51 @@ function checkFile(file) {
   });
 }
 
+const IMPORT_RE = /^import\s+([^'"]+?)\s+from\s+['"][^'"]+['"];?/gm;
+
+/** Local binding names introduced by an import clause. */
+export function importBindings(clause) {
+  const names = [];
+  let rest = clause.trim();
+  const ns = rest.match(/\*\s+as\s+([A-Za-z_$][\w$]*)/);
+  if (ns) names.push(ns[1]);
+  const braces = rest.match(/\{([^}]*)\}/);
+  if (braces) {
+    for (const part of braces[1].split(',')) {
+      const p = part.trim();
+      if (!p) continue;
+      const m = p.match(/(?:[\w$]+\s+as\s+)?([A-Za-z_$][\w$]*)$/);
+      if (m) names.push(m[1]);
+    }
+  }
+  rest = rest.replace(/\{[^}]*\}/, '').replace(/\*\s+as\s+[\w$]+/, '');
+  const def = rest.split(',')[0].trim();
+  if (/^[A-Za-z_$][\w$]*$/.test(def)) names.push(def);
+  return names;
+}
+
+export function lintSource(src) {
+  const problems = [];
+  const body = src.replace(IMPORT_RE, '');
+  // Strip comments so a name mentioned only in prose still counts as unused.
+  // Conservative: only comments that start a line, or a ` // ` tail comment —
+  // never `/*` / `//` inside strings such as globs ('src/**/*.js') or URLs.
+  const code = body
+    .replace(/^\s*\/\*[\s\S]*?\*\//gm, '')
+    .replace(/^\s*\/\/.*$/gm, '')
+    .replace(/\s\/\/\s.*$/gm, '');
+  for (const m of src.matchAll(IMPORT_RE)) {
+    for (const name of importBindings(m[1])) {
+      const re = new RegExp(`(^|[^\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+      if (!re.test(code)) problems.push(`unused import "${name}"`);
+    }
+  }
+  for (const m of src.matchAll(/await\s+import\(\s*['"](node:[\w/]+)['"]\s*\)/g)) {
+    problems.push(`dynamic import of builtin ${m[1]} — use a static import`);
+  }
+  return problems;
+}
+
 async function main() {
   const files = await findMjsFiles(ROOT);
   let errors = 0;
@@ -44,12 +92,19 @@ async function main() {
     }
   }
 
+  for (const file of files) {
+    for (const problem of lintSource(await readFile(file, 'utf-8'))) {
+      console.error(`${path.relative(ROOT, file)}: ${problem}`);
+      errors++;
+    }
+  }
+
   if (errors === 0) {
-    console.log(`✓ ${files.length} .mjs files parsed successfully`);
+    console.log(`✓ ${files.length} .mjs files parsed and linted`);
   } else {
-    console.error(`✗ ${errors} file(s) with syntax errors`);
+    console.error(`✗ ${errors} lint problem(s)`);
     process.exit(1);
   }
 }
 
-main();
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main();

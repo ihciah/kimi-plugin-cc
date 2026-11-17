@@ -11,7 +11,7 @@ import {
 const VALID_REVIEW = JSON.stringify({
   summary: 'Looks fine overall',
   findings: [
-    { severity: 'warning', file: 'src/a.js', line: 42, message: 'edge case', suggestion: 'guard it' },
+    { severity: 'warning', file: 'src/a.js', line: 42, message: 'edge case', scenario: 'empty list → index out of range', suggestion: 'guard it' },
   ],
 });
 

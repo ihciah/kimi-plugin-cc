@@ -51,32 +51,40 @@ test('notifyCompletion swallows notifier failures', async () => {
 // review-gate enable/disable wiring
 // ------------------------------------------------------------------
 
-test('review gate enable/status/disable round-trips a valid hooks.json', async () => {
+test('review gate toggle round-trips via a state file; hooks.json registers the Stop hook statically', async () => {
   const tmp = makeTempDir();
-  const hooksFile = path.join(tmp, 'hooks.json');
-  fs.writeFileSync(hooksFile, '{\n  "description": "Kimi plugin hooks — review gate disabled by default",\n  "hooks": {}\n}\n');
-
+  const stateFile = path.join(tmp, 'review-gate.json');
   try {
-    assert.equal((await reviewGateStatus(hooksFile)).enabled, false);
+    // Disabled by default (no state file).
+    assert.equal((await reviewGateStatus(stateFile)).enabled, false);
 
-    const enabled = await enableReviewGate(hooksFile);
-    assert.match(enabled.note, /\/reload-plugins/, 'enable output must mention the reload requirement');
-    const cfg = JSON.parse(fs.readFileSync(hooksFile, 'utf-8'));
-    assert.ok(Array.isArray(cfg.hooks.Stop), 'Stop array must exist');
+    const enabled = await enableReviewGate(stateFile);
+    assert.equal(enabled.enabled, true);
+    assert.match(enabled.note, /no reload needed/);
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf-8')).enabled, true);
+    assert.equal((await reviewGateStatus(stateFile)).enabled, true);
+
+    await disableReviewGate(stateFile);
+    assert.equal((await reviewGateStatus(stateFile)).enabled, false);
+
+    // The shipped hooks.json always registers the gate (no runtime mutation).
+    const cfg = JSON.parse(fs.readFileSync(path.join(ROOT, 'plugins/kimi/hooks/hooks.json'), 'utf-8'));
     const cmd = cfg.hooks.Stop[0].hooks[0].command;
-    assert.match(cmd, /review-gate\.mjs/);
-    assert.match(cmd, /\$\{CLAUDE_PLUGIN_ROOT\}/);
     assert.equal(cfg.hooks.Stop[0].hooks[0].type, 'command');
-    assert.equal((await reviewGateStatus(hooksFile)).enabled, true);
-    // enable twice — no duplicate entry
-    await enableReviewGate(hooksFile);
-    const cfg2 = JSON.parse(fs.readFileSync(hooksFile, 'utf-8'));
-    assert.equal(cfg2.hooks.Stop.length, 1);
+    assert.match(cmd, /review-gate\.mjs/);
+    assert.match(cmd, /"\$\{CLAUDE_PLUGIN_ROOT\}\/scripts\/review-gate\.mjs"/, 'plugin root must be quoted (paths with spaces)');
+    assert.equal((await reviewGateStatus(stateFile)).hook_registered, true);
+  } finally {
+    cleanupTempDir(tmp);
+  }
+});
 
-    await disableReviewGate(hooksFile);
-    const cfg3 = JSON.parse(fs.readFileSync(hooksFile, 'utf-8'));
-    assert.equal(cfg3.hooks.Stop, undefined);
-    assert.equal((await reviewGateStatus(hooksFile)).enabled, false);
+test('a corrupt gate state file reads as disabled', async () => {
+  const tmp = makeTempDir();
+  const stateFile = path.join(tmp, 'review-gate.json');
+  fs.writeFileSync(stateFile, '{not json');
+  try {
+    assert.equal((await reviewGateStatus(stateFile)).enabled, false);
   } finally {
     cleanupTempDir(tmp);
   }
@@ -95,7 +103,12 @@ function makeVerdictKimi(binDir, payloadDir, verdict) {
   return shim;
 }
 
-function runGate(stdinPayload, env) {
+function runGate(stdinPayload, env, { enabled = true } = {}) {
+  // The gate is a no-op unless toggled on in the plugin data dir.
+  if (enabled && env.KIMI_PLUGIN_DATA) {
+    fs.mkdirSync(env.KIMI_PLUGIN_DATA, { recursive: true });
+    fs.writeFileSync(path.join(env.KIMI_PLUGIN_DATA, 'review-gate.json'), JSON.stringify({ enabled: true }));
+  }
   return new Promise((resolve) => {
     const child = spawn(
       process.execPath,
@@ -202,6 +215,26 @@ function gateEnv(binDir, dataDir, extra = {}) {
     ...extra,
   };
 }
+
+test('review-gate is a no-op while disabled: no kimi spawn, no decision', async () => {
+  const binDir = makeTempDir();
+  const tmp = makeTempDir();
+  const dataDir = makeTempDir();
+  const { recordDir } = makeRecordingKimi(binDir, tmp, { block: true, reason: 'would block' });
+  const transcript = path.join(tmp, 'transcript.jsonl');
+  fs.writeFileSync(transcript, TRANSCRIPT);
+  try {
+    const r = await runGate(JSON.stringify({ transcript_path: transcript, session_id: 'sess-off' }),
+      gateEnv(binDir, dataDir), { enabled: false });
+    assert.equal(r.code, 0);
+    assert.equal(r.stdout.trim(), '');
+    assert.ok(!fs.existsSync(path.join(recordDir, 'argv.txt')), 'kimi must not be spawned while disabled');
+  } finally {
+    cleanupTempDir(binDir);
+    cleanupTempDir(tmp);
+    cleanupTempDir(dataDir);
+  }
+});
 
 test('review-gate exits immediately on stop_hook_active without spawning kimi', async () => {
   const binDir = makeTempDir();

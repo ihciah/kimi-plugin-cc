@@ -82,8 +82,8 @@ test('broker documents exit code 6 as timeout (not reserved)', () => {
   assert.doesNotMatch(src, /6\s+reserved/);
 });
 
-test('commands.mjs surfaces a timeout as exitCode 6 with status failed/timeout', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'plugins/kimi/scripts/lib/commands.mjs'), 'utf-8');
+test('dispatch.mjs surfaces a timeout as exitCode 6 with status failed/timeout', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'plugins/kimi/scripts/lib/dispatch.mjs'), 'utf-8');
   assert.match(src, /result\.timedOut/);
   // reason is 'max-cost' on a budget breach, 'timeout' otherwise; both exit 6.
   assert.match(src, /timeoutReason === 'max-cost' \? 'max-cost' : 'timeout'/);

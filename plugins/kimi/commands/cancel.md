@@ -23,7 +23,7 @@ allowed-tools: [Bash]
 
 2. **Send cancel via broker**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs cancel [--session-id <id>]")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" cancel [--session-id <id>]")
    ```
 
 3. **Confirm**

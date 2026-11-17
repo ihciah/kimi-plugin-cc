@@ -22,18 +22,20 @@ allowed-tools: [Bash, Read, Task]
 
 1. **Load explore prompt template**
    ```
-   Read("plugins/kimi/prompts/explore.md")
+   Read("${CLAUDE_PLUGIN_ROOT}/prompts/explore.md")
    ```
 
 2. **Dispatch to Kimi**
    - The free-text question is the primary input; when no question is given, fall back to a generic codebase analysis.
    - Use the `explore` role (`--role explore`).
+   - Pass the prompt on stdin via a quoted heredoc, so quotes in the question need no escaping:
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs dispatch \
-     --prompt '<question>' \
-     --role explore \
-     --mode explore \
-     [--background]")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" dispatch --prompt-file - --role explore --mode explore [--background] <<'KIMI_PROMPT'
+   <explore template contents>
+
+   ## Question
+   <question>
+   KIMI_PROMPT")
    ```
    Fallback prompt when no question: "Analyze the codebase at $(pwd). Follow the explore prompt template."
 
@@ -56,5 +58,5 @@ allowed-tools: [Bash, Read, Task]
 
 ## Notes
 
-- Runs under the broker's `--role explore`: the read-only role prompt in `plugins/kimi/roles/explore.md` is composed into the head of the `-p` prompt (`--agent-file` YAMLs no longer exist in Kimi Code 0.x).
+- Runs under the broker's `--role explore`: the read-only role prompt in `${CLAUDE_PLUGIN_ROOT}/roles/explore.md` is composed into the head of the `-p` prompt (`--agent-file` YAMLs no longer exist in Kimi Code 0.x).
 - Read-only enforcement is a prompt-level contract — 0.x cannot exclude tools headlessly.

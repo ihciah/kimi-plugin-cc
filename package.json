@@ -28,6 +28,10 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/luanmorenommaciel/kimi-plugin-cc.git"
+    "url": "https://github.com/ihciah/kimi-plugin-cc.git"
+  },
+  "homepage": "https://github.com/ihciah/kimi-plugin-cc",
+  "bugs": {
+    "url": "https://github.com/ihciah/kimi-plugin-cc/issues"
   }
 }

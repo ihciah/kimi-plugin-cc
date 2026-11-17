@@ -51,8 +51,15 @@ export async function buildGraph(taskPaths, maxParallel = 4) {
 
   for (const task of sorted) {
     let placed = false;
+    // A task with no touches_paths may edit anything, so it can never share
+    // a wave: concurrent cranks in one working tree need disjoint scopes for
+    // auto-commit attribution to stay correct.
+    const exclusive = task.touches_paths.length === 0;
     for (let w = 0; w < waves.length; w++) {
       const wave = waves[w];
+      if (exclusive && wave.length > 0) continue;
+      if (wave.some((t) => t.touches_paths.length === 0)) continue;
+      if (wave.length >= maxParallel) continue;
       // All deps must be in earlier waves
       const depsSatisfied = task.depends_on.every((depId) =>
         waves.slice(0, w).some((earlier) => earlier.some((t) => t.id === depId))
@@ -89,7 +96,12 @@ export async function buildGraph(taskPaths, maxParallel = 4) {
   return { waves, conflicts: [...new Set(conflicts)] };
 }
 
-async function parseTask(taskPath) {
+/**
+ * Parse a task spec's frontmatter fields used by batch/next.
+ *
+ * @returns {Promise<{id: string, title: string, status: string, priority: string, depends_on: string[], touches_paths: string[], path: string}|null>}
+ */
+export async function parseTask(taskPath) {
   let content;
   try {
     content = await readFile(taskPath, 'utf-8');
@@ -100,6 +112,7 @@ async function parseTask(taskPath) {
   const id = extractFrontmatter(content, 'id') || path.basename(taskPath, '.md');
   const title = extractFrontmatter(content, 'title') || id;
   const priority = extractFrontmatter(content, 'priority') || 'P2';
+  const status = extractFrontmatter(content, 'status') || 'ready';
 
   // depends_on
   const dependsOn = [];
@@ -123,7 +136,7 @@ async function parseTask(taskPath) {
     }
   }
 
-  return { id, title, priority, depends_on: dependsOn, touches_paths: touchesPaths, path: taskPath };
+  return { id, title, status, priority, depends_on: dependsOn, touches_paths: touchesPaths, path: taskPath };
 }
 
 function extractFrontmatter(content, key) {

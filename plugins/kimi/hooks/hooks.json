@@ -1,4 +1,17 @@
 {
-  "description": "Kimi plugin hooks — review gate disabled by default",
-  "hooks": {}
+  "description": "Kimi plugin hooks — the Stop-hook review gate is always registered but is a no-op until enabled with `broker.mjs review-gate --enable` (state lives in the plugin data dir, so it survives plugin updates).",
+  "hooks": {
+    "Stop": [
+      {
+        "matcher": "",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/scripts/review-gate.mjs\"",
+            "timeout": 960
+          }
+        ]
+      }
+    ]
+  }
 }

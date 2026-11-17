@@ -26,8 +26,49 @@ export function estimateTranscriptCostUsd(transcriptBytes) {
   return ((transcriptBytes / 4) / 1_000_000) * DEFAULT_COST_PER_1M_OUTPUT;
 }
 
-const READ_TOOLS = new Set(['ReadFile', 'Read', 'Grep', 'Glob', 'LS', 'ListFiles']);
-const WRITE_TOOLS = new Set(['WriteFile', 'Edit', 'StrReplaceFile', 'CreateFile', 'ApplyPatch']);
+// Tool names across Kimi Code generations (0.x used ReadFile/WriteFile/
+// StrReplaceFile/Shell; 2.x uses Read/Write/Edit/Bash).
+export const READ_TOOLS = new Set(['ReadFile', 'Read', 'Grep', 'Glob', 'LS', 'ListFiles']);
+export const WRITE_TOOLS = new Set(['WriteFile', 'Write', 'Edit', 'MultiEdit', 'StrReplaceFile', 'CreateFile', 'ApplyPatch', 'NotebookEdit']);
+export const SHELL_TOOLS = new Set(['Shell', 'Bash']);
+
+const VERIFY_CMD = new RegExp([
+  String.raw`\beval_?\d`,
+  String.raw`\b(pytest|jest|vitest|mocha|tox|unittest|rspec|phpunit|ctest)\b`,
+  String.raw`\b(npm|pnpm|yarn|bun)\s+(run\s+)?(test|lint|check|typecheck)\b`,
+  String.raw`\b(go|cargo|mix|dotnet|swift|deno|gradle|mvn)\s+(test|check|vet|clippy)\b`,
+  String.raw`\bmake\s+(test|check)\b`,
+  String.raw`--test\b`,
+  String.raw`\btests?/`,
+  String.raw`(^|[\s/])test_\w+\.py\b`,
+  String.raw`\w_test\.(py|go)\b`,
+  String.raw`\.(test|spec)\.[cm]?[jt]sx?\b`,
+].join('|'));
+const READONLY_CMD = /^\s*(ls|cat|head|tail|wc|pwd|find|grep|rg|tree|stat|file|which|echo|git\s+(status|diff|log|show|branch|rev-parse|ls-files|blame))\b/;
+
+/**
+ * Classify a shell command for phase telemetry and `watch` progress.
+ * @returns {'verify'|'read'|'write'}
+ */
+export function classifyShellCommand(cmd) {
+  const c = String(cmd || '');
+  if (VERIFY_CMD.test(c)) return 'verify';
+  if (READONLY_CMD.test(c) && !/[>|]\s*\S/.test(c.replace(/2>&1/g, ''))) return 'read';
+  return 'write';
+}
+
+/** The command string of a Shell/Bash tool call (arguments may be a JSON string). */
+export function shellCommandOf(tc) {
+  let args = tc?.function?.arguments ?? tc?.arguments ?? tc?.args ?? '';
+  if (typeof args === 'string') {
+    try {
+      args = JSON.parse(args);
+    } catch {
+      return args;
+    }
+  }
+  return (args && (args.command || args.cmd)) || '';
+}
 
 function textLen(content) {
   if (typeof content === 'string') return content.length;
@@ -89,10 +130,8 @@ export async function parseTelemetry(outputFile) {
           order.push('read');
         } else if (WRITE_TOOLS.has(name)) {
           order.push('write');
-        } else if (name === 'Shell' || name === 'Bash') {
-          const rawArgs = tc.function?.arguments ?? tc.arguments ?? '';
-          const cmd = typeof rawArgs === 'string' ? rawArgs : (rawArgs.command || rawArgs.cmd || '');
-          order.push(/eval_?\d|eval\b|pytest|\btest\b|--test/.test(cmd) ? 'verify' : 'write');
+        } else if (SHELL_TOOLS.has(name)) {
+          order.push(classifyShellCommand(shellCommandOf(tc)));
         }
       }
     }

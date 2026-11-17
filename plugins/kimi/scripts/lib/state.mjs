@@ -1,17 +1,16 @@
-import { readFile, writeFile, mkdir, readdir, stat, rename } from 'node:fs/promises';
+import { readFile, writeFile, mkdir, readdir, stat, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { commitWork } from './commit.mjs';
 import { warn } from './warn.mjs';
+import { run } from './exec.mjs';
+import { getSessionsDir } from './paths.mjs';
 
-function getPluginRoot() {
-  return process.env.KIMI_PLUGIN_DATA
-    ? path.join(process.env.KIMI_PLUGIN_DATA)
-    : path.join(process.env.HOME, '.kimi-plugin-cc');
-}
+// Statuses a session never leaves — cancel, the close path and the janitor
+// must not downgrade these.
+export const TERMINAL_STATUSES = new Set(['cancelled', 'completed', 'failed', 'interrupted', 'blocked', 'paused', 'skipped']);
 
-function getSessionsDir() {
-  return path.join(getPluginRoot(), 'sessions');
-}
+/** Statuses that mean "a crank may still be alive" — the only ones worth a liveness probe. */
+export const LIVE_STATUSES = new Set(['running', 'pending']);
 
 export async function initSessionDir() {
   await mkdir(getSessionsDir(), { recursive: true });
@@ -23,7 +22,9 @@ export async function writeMeta(sessionId, meta) {
   // Atomic publish: write to a temp file, then rename over meta.json so a
   // crash mid-write can never leave a truncated/corrupt meta behind.
   const file = path.join(sessDir, 'meta.json');
-  const tmp = `${file}.tmp`;
+  // Per-writer tmp name: two processes (broker + supervisor) publishing at
+  // once must not interleave bytes in one shared tmp file.
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
   await writeFile(tmp, JSON.stringify(meta, null, 2));
   await rename(tmp, file);
 }
@@ -93,48 +94,50 @@ export async function safeUpdateMeta(sessionId, patch) {
 }
 
 export async function listSessions() {
+  let dirs;
   try {
-    const dirs = await readdir(getSessionsDir());
-    const sessions = [];
-    for (const id of dirs) {
-      const metaPath = path.join(getSessionsDir(), id, 'meta.json');
-      try {
-        const s = await stat(metaPath);
-        if (!s.isFile()) continue;
-        try {
-          let meta = await readMeta(id);
-          meta.running = await isRunning(id);
-          // Janitor: a background session whose supervisor pid is dead but
-          // whose meta still says running will never be closed otherwise.
-          if (!meta.running && ['running', 'pending'].includes(meta.status)) {
-            meta = await reconcileDeadSession(id, meta);
-            meta.running = false; // reconcileDeadSession re-reads meta from disk
-          }
-          // List views get a preview, never the full prompt (it can be huge).
-          if (typeof meta.prompt === 'string') {
-            meta.prompt_bytes = Buffer.byteLength(meta.prompt);
-            meta.prompt_preview = meta.prompt.slice(0, 200);
-            delete meta.prompt;
-          }
-          sessions.push(meta);
-        } catch (e) {
-          // A corrupt meta.json must not silently hide the session.
-          sessions.push({
-            session_id: id,
-            status: 'corrupt',
-            error: e.message,
-            running: false,
-            started_at: new Date(0).toISOString(), // sorts last
-          });
-        }
-      } catch {
-        // ignore missing meta
-      }
-    }
-    return sessions.sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+    dirs = await readdir(getSessionsDir());
   } catch {
     return [];
   }
+  const loaded = await Promise.all(dirs.map(async (id) => {
+    const metaPath = path.join(getSessionsDir(), id, 'meta.json');
+    try {
+      const s = await stat(metaPath);
+      if (!s.isFile()) return null;
+    } catch {
+      return null; // no meta — not a session
+    }
+    try {
+      let meta = await readMeta(id);
+      // Liveness probes spawn `ps`, so only sessions that claim to be live
+      // pay for one — finished sessions are by definition not running.
+      meta.running = LIVE_STATUSES.has(meta.status) ? await isRunning(id) : false;
+      // Janitor: a background session whose supervisor pid is dead but
+      // whose meta still says running will never be closed otherwise.
+      if (!meta.running && LIVE_STATUSES.has(meta.status)) {
+        meta = await reconcileDeadSession(id, meta);
+        meta.running = false; // reconcileDeadSession re-reads meta from disk
+      }
+      // List views get a preview, never the full prompt (it can be huge).
+      if (typeof meta.prompt === 'string') {
+        meta.prompt_bytes = Buffer.byteLength(meta.prompt);
+        meta.prompt_preview = meta.prompt.slice(0, 200);
+        delete meta.prompt;
+      }
+      return meta;
+    } catch (e) {
+      // A corrupt meta.json must not silently hide the session.
+      return {
+        session_id: id,
+        status: 'corrupt',
+        error: e.message,
+        running: false,
+        started_at: new Date(0).toISOString(), // sorts last
+      };
+    }
+  }));
+  return loaded.filter(Boolean).sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
 }
 
 /**
@@ -164,28 +167,18 @@ export async function isRunning(sessionId) {
   // to a node/kimi process. Only ps successfully reporting "no such pid"
   // (or a foreign command) counts as dead; if ps itself is unavailable,
   // fall back to kill(pid, 0). Portable across macOS + Linux.
-  try {
-    const { execFile } = await import('node:child_process');
-    const command = await new Promise((resolve, reject) => {
-      execFile('ps', ['-p', String(pid), '-o', 'command='], (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout || '');
-      });
-    });
-    if (!command.trim()) return false;
-    return /node|kimi/i.test(command);
-  } catch (e) {
-    if (e && e.code === 'ENOENT') {
-      // ps binary missing — degrade to the pre-hardening behavior.
-      try {
-        process.kill(pid, 0);
-        return true;
-      } catch {
-        return false;
-      }
+  const r = await run('ps', ['-p', String(pid), '-o', 'command=']);
+  if (r.code === 'ENOENT') {
+    // ps binary missing — degrade to the pre-hardening behavior.
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
     }
-    return false; // ps ran and found no such pid
   }
+  if (r.code !== 0 || !r.stdout.trim()) return false; // ps ran and found no such pid
+  return /node|kimi/i.test(r.stdout);
 }
 
 /**
@@ -204,7 +197,7 @@ export async function isRunning(sessionId) {
  */
 export async function reconcileDeadSession(sessionId, meta = null) {
   const current = meta || await readMeta(sessionId);
-  if (!['running', 'pending'].includes(current.status)) return current;
+  if (!LIVE_STATUSES.has(current.status)) return current;
   const pid = await readSessionPid(sessionId);
   if (pid === null) return current; // no supervisor was ever recorded
   if (await isRunning(sessionId)) return current; // live pid — hands off
@@ -228,13 +221,20 @@ export async function reconcileDeadSession(sessionId, meta = null) {
 }
 
 export async function getLatestSessionForRepo(repoPath) {
-  const sessions = await listSessions();
+  // Cheap scan: read metas only (no liveness probes / reconciliation) — the
+  // caller just needs the newest session id for this repo.
   const normalized = path.resolve(repoPath);
-  for (const s of sessions) {
-    if (s.repo_path === normalized) {
-      return s;
-    }
+  let dirs;
+  try {
+    dirs = await readdir(getSessionsDir());
+  } catch {
+    return null;
   }
+  const metas = await Promise.all(dirs.map((id) => readMeta(id).catch(() => null)));
+  const mine = metas
+    .filter((m) => m && m.repo_path === normalized)
+    .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
+  if (mine.length) return mine[0];
   // No cross-repo fallback: returning another repo's session leaks state
   // across projects (wrong diffs, wrong resume targets).
   return null;
@@ -303,7 +303,6 @@ export async function pruneSessions({ olderThanMs, execute = false } = {}) {
     }
     result.candidates.push({ session_id: id, age_days: Math.round(((Date.now() - when) / 86_400_000) * 10) / 10 });
     if (execute) {
-      const { rm } = await import('node:fs/promises');
       await rm(sessDir, { recursive: true, force: true });
       result.deleted.push(id);
     }

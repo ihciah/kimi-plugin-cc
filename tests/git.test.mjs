@@ -100,3 +100,22 @@ test('captureDiff writes diff and status files', async () => {
     cleanupTempDir(pluginData);
   }
 });
+
+test('getBranchDiff returns the branch diff and throws on an invalid base ref', async () => {
+  const tmp = makeTempDir();
+  try {
+    initGitRepo(tmp);
+    fs.writeFileSync(path.join(tmp, 'seed.txt'), 'seed\n');
+    execFileSync('git', ['add', '-A'], { cwd: tmp });
+    execFileSync('git', ['commit', '-q', '-m', 'seed'], { cwd: tmp });
+    execFileSync('git', ['checkout', '-q', '-b', 'feature'], { cwd: tmp });
+    fs.writeFileSync(path.join(tmp, 'branch.txt'), 'on branch\n');
+    execFileSync('git', ['add', '-A'], { cwd: tmp });
+    execFileSync('git', ['commit', '-q', '-m', 'branch work'], { cwd: tmp });
+    const diff = await getBranchDiff('HEAD~1', tmp);
+    assert.match(diff, /branch\.txt/);
+    await assert.rejects(() => getBranchDiff('no-such-ref', tmp));
+  } finally {
+    cleanupTempDir(tmp);
+  }
+});

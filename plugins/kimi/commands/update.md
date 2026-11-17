@@ -20,27 +20,30 @@ allowed-tools: [Bash, Read]
 
 1. **Check current version**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs check-update")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" check-update")
    ```
 
-2. **If behind (`behind: true`)**
+2. **Marketplace install (`install: "marketplace"`)**
+   - There is no git checkout to pull; tell the user to run `/plugin marketplace update ihciah-kimi`, update `kimi@ihciah-kimi` from `/plugin`, then `/reload-plugins`. Stop here.
+
+3. **If behind (`behind: true`)**
    - `check-update` resolves the plugin repo from the broker's own location and prints the exact command in `update_command` — run that, never a pull in the user's project repo:
    ```
    Bash("cd \"<plugin-repo-path from update_command>\" && git pull")
    ```
    - Verify with `git log --oneline -1`
 
-3. **Reload plugin**
+4. **Reload plugin**
    ```
    /reload-plugins
    ```
 
-4. **Verify new version**
+5. **Verify new version**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs check-update")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" check-update")
    ```
 
-5. **Report**
+6. **Report**
 
    ```
    | Check        | Before | After | Status |
@@ -63,5 +66,5 @@ Reports whether an update is available without installing it:
 ## Notes
 
 - Requires the plugin was installed from git (not npm)
-- If installed via `/plugin marketplace add`, use `/plugin update` instead
+- If installed via `/plugin marketplace add ihciah/kimi-plugin-cc`, update through `/plugin` instead
 - Safe to run at any time — does nothing if already on latest

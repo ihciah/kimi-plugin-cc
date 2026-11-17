@@ -1,29 +1,56 @@
-import { execFile } from 'node:child_process';
+import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { git } from './exec.mjs';
 
+/**
+ * Repo root of `start`, or `start` itself when it is not inside a git repo.
+ * The single implementation — git.mjs re-exports it.
+ */
 export async function findRepoRoot(start = process.cwd()) {
-  return new Promise((resolve) => {
-    execFile('git', ['rev-parse', '--show-toplevel'], { cwd: start, encoding: 'utf-8' }, (err, stdout) => {
-      if (err) resolve(start);
-      else resolve(stdout.trim());
-    });
-  });
+  const r = await git(['rev-parse', '--show-toplevel'], start);
+  return r.code === 0 ? r.stdout.trim() : start;
 }
 
 export async function readRepoSession(repoPath) {
   try {
-    const { readFile } = await import('node:fs/promises');
-    const file = path.join(repoPath, '.kimi', '.session');
-    const data = await readFile(file, 'utf-8');
-    return data.trim();
+    const data = await readFile(path.join(repoPath, '.kimi', '.session'), 'utf-8');
+    return data.trim() || null;
   } catch {
     return null;
   }
 }
 
 export async function writeRepoSession(repoPath, sessionId) {
-  const { mkdir, writeFile } = await import('node:fs/promises');
   const dir = path.join(repoPath, '.kimi');
   await mkdir(dir, { recursive: true });
+  await ensureKimiExcluded(repoPath);
   await writeFile(path.join(dir, '.session'), sessionId);
+}
+
+const excluded = new Set();
+
+/**
+ * Keep the plugin's per-repo state (.kimi/ — session pointer, warnings,
+ * checkpoints, monitor snapshots) out of the user's commits by listing it in
+ * the repo-local, never-committed .git/info/exclude. Idempotent, cached per
+ * process, and silently a no-op outside a git repo.
+ */
+export async function ensureKimiExcluded(repoPath) {
+  if (!repoPath || excluded.has(repoPath)) return;
+  excluded.add(repoPath);
+  try {
+    const r = await git(['rev-parse', '--git-path', 'info/exclude'], repoPath);
+    if (r.code !== 0) return;
+    const file = path.resolve(repoPath, r.stdout.trim());
+    let current = '';
+    try {
+      current = await readFile(file, 'utf-8');
+    } catch { /* no exclude file yet */ }
+    if (current.split('\n').some((l) => ['/.kimi/', '.kimi/', '/.kimi', '.kimi'].includes(l.trim()))) return;
+    await mkdir(path.dirname(file), { recursive: true });
+    const sep = current && !current.endsWith('\n') ? '\n' : '';
+    await writeFile(file, `${current}${sep}# kimi-plugin-cc session state\n/.kimi/\n`);
+  } catch {
+    // best-effort: commitWork also filters .kimi/ paths explicitly
+  }
 }

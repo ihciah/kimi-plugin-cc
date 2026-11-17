@@ -160,7 +160,10 @@ test('startBackground kills a chatty-but-endless crank at the wall-clock cap', a
     }
     assert.ok(meta, 'meta should exist');
     assert.equal(meta.timed_out, true, 'crank must be flagged timed_out');
-    assert.equal(meta.reason, 'wall-clock-timeout', 'the wall clock (not the idle watchdog) must fire');
+    // Same contract as foreground: reason 'timeout', the watchdog in timeout_kind.
+    assert.equal(meta.reason, 'timeout');
+    assert.equal(meta.timeout_kind, 'wall-clock', 'the wall clock (not the idle watchdog) must fire');
+    assert.equal(meta.committed, false, 'a timed-out crank is never committed');
     assert.equal(meta.status, 'failed');
   } finally {
     process.env.PATH = prevPath;

@@ -3,9 +3,17 @@ import { spawn } from 'node:child_process';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isReviewGateEnabled } from './lib/review-gate.mjs';
+import { kimiBin } from './lib/kimi-cli.mjs';
+import { getPluginRoot } from './lib/paths.mjs';
+import { timeoutMs } from './lib/timeouts.mjs';
+import { signalGroup } from './lib/kill.mjs';
 
 /**
  * Stop-hook command for the Kimi review gate.
+ *
+ * Registered statically in hooks/hooks.json; a no-op unless enabled via
+ * `broker.mjs review-gate --enable` (state: <plugin data>/review-gate.json).
  *
  * Claude Code invokes this with the Stop event payload on stdin. We take the
  * last assistant message from the transcript, ask Kimi (headless, read-only,
@@ -14,7 +22,7 @@ import { fileURLToPath } from 'node:url';
  * never deadlock a session.
  */
 
-const TIMEOUT_MS = Number(process.env.KIMI_REVIEW_GATE_TIMEOUT_MS || 150000);
+const TIMEOUT_MS = timeoutMs('KIMI_REVIEW_GATE_TIMEOUT_MS');
 const MAX_CONSECUTIVE_BLOCKS = Number(process.env.KIMI_REVIEW_GATE_MAX_BLOCKS || 3);
 const MAX_REVIEW_CHARS = 6000;
 
@@ -26,6 +34,10 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const PROMPT_FILE = path.join(here, '..', 'prompts', 'review-gate.md');
 
 async function main() {
+  // The hook is always registered; the toggle lives in the plugin data dir.
+  // Disabled (the default) → exit before reading stdin or spawning anything.
+  if (!(await isReviewGateEnabled())) process.exit(0);
+
   const payload = JSON.parse(await readStdin());
   // Loop safeguard: never re-fire on a stop this hook itself caused.
   if (payload.stop_hook_active) process.exit(0);
@@ -103,7 +115,7 @@ async function lastAssistantText(transcriptPath) {
 
 /** Consecutive-block counter, persisted per Claude session in the plugin data dir. */
 function counterFile(sessionId) {
-  const root = process.env.KIMI_PLUGIN_DATA || path.join(process.env.HOME, '.kimi-plugin-cc');
+  const root = getPluginRoot();
   const key = String(sessionId || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
   return path.join(root, 'review-gate', `${key}.json`);
 }
@@ -135,7 +147,10 @@ function runKimi(prompt) {
   return new Promise((resolve) => {
     const args = ['-p', prompt, '--output-format', 'stream-json'];
     if (process.env.KIMI_REVIEW_GATE_MODEL) args.push('--model', process.env.KIMI_REVIEW_GATE_MODEL);
-    const child = spawn('kimi', args, {
+    // detached: kimi leads its own process group, so a timeout kills its
+    // tool subprocesses too, not just the CLI.
+    const child = spawn(kimiBin(), args, {
+      detached: true,
       stdio: ['ignore', 'pipe', 'ignore'],
       env: {
         ...process.env,
@@ -145,7 +160,8 @@ function runKimi(prompt) {
     });
     let out = '';
     const timer = setTimeout(() => {
-      try { child.kill('SIGTERM'); } catch { /* gone */ }
+      signalGroup(child.pid, 'SIGTERM');
+      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 2000).unref();
       resolve('');
     }, TIMEOUT_MS);
     child.stdout.on('data', (d) => { out += d; });

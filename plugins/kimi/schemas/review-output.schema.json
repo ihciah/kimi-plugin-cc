@@ -3,7 +3,9 @@
   "$id": "kimi-plugin-cc/review-output",
   "title": "Kimi Review Output",
   "type": "object",
-  "required": ["summary"],
+  "required": [
+    "summary"
+  ],
   "properties": {
     "summary": {
       "type": "string",
@@ -13,11 +15,22 @@
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["severity", "message"],
+        "required": [
+          "severity",
+          "message"
+        ],
         "properties": {
+          "id": {
+            "type": "string",
+            "description": "N1, N2, ... — unique within one response"
+          },
           "severity": {
             "type": "string",
-            "enum": ["info", "warning", "critical"]
+            "enum": [
+              "info",
+              "warning",
+              "critical"
+            ]
           },
           "file": {
             "type": "string"
@@ -29,6 +42,57 @@
             "type": "string"
           },
           "suggestion": {
+            "type": "string"
+          },
+          "scenario": {
+            "type": "string",
+            "description": "Concrete input/state → wrong outcome. Required for critical and warning findings."
+          }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "severity": {
+                  "enum": [
+                    "critical",
+                    "warning"
+                  ]
+                }
+              }
+            },
+            "then": {
+              "required": [
+                "scenario"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "verification": {
+      "type": "array",
+      "description": "Follow-up rounds only: verdict on each open item from the previous-round ledger.",
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "fixed",
+              "not_fixed",
+              "rebuttal_accepted",
+              "rebuttal_rejected"
+            ]
+          },
+          "note": {
             "type": "string"
           }
         }

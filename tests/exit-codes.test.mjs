@@ -19,8 +19,8 @@ test('broker usage() documents the exit-code table (0,2,3,4,5,6)', () => {
   assert.match(src, /checkpoint-conflict/);
 });
 
-test('commands.mjs no longer flattens review-pause early-returns to exitCode 0', () => {
-  const src = fs.readFileSync(path.join(ROOT, 'plugins/kimi/scripts/lib/commands.mjs'), 'utf-8');
+test('dispatch.mjs no longer flattens review-pause early-returns to exitCode 0', () => {
+  const src = fs.readFileSync(path.join(ROOT, 'plugins/kimi/scripts/lib/dispatch.mjs'), 'utf-8');
   assert.match(src, /reason: 'api-validation'[^}]*exitCode: 4/);
   assert.match(src, /reason: 'diff-review'[^}]*exitCode: 4/);
   assert.doesNotMatch(src, /api_validation: validation\.concerns, committed: false, exitCode: 0/);

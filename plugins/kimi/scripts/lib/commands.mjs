@@ -1,30 +1,29 @@
-import { invokeKimi, watchSession } from './kimi.mjs';
-import { captureDiff, getBranchDiff, getWorkingDiff, fetchAndCompare } from './git.mjs';
-import { initSessionDir, writeMeta, readMeta, updateMeta, safeUpdateMeta, listSessions, isRunning, getLatestSessionForRepo, parseAge, pruneSessions, metaExists, reconcileDeadSession } from './state.mjs';
-import { startBackground, spawnSupervisor, cancelSession, getSessionsDir, listCheckpoints, restoreCheckpoint } from './job-control.mjs';
-import { findRepoRoot, readRepoSession, writeRepoSession } from './workspace.mjs';
+import { watchSession } from './kimi.mjs';
+import { captureDiff, getBranchDiff, getWorkingDiff } from './git.mjs';
+import { initSessionDir, readMeta, listSessions, isRunning, getLatestSessionForRepo, parseAge, pruneSessions, metaExists, reconcileDeadSession, TERMINAL_STATUSES, LIVE_STATUSES } from './state.mjs';
+import { cancelSession, listCheckpoints, restoreCheckpoint } from './job-control.mjs';
+import { runDispatch, superviseSession } from './dispatch.mjs';
+import { findRepoRoot, readRepoSession } from './workspace.mjs';
 import { renderReport } from './render.mjs';
-import { preflight } from './preflight.mjs';
-import { discoverContext } from './context.mjs';
-import { parseTelemetry, attachTelemetry } from './telemetry.mjs';
-import { buildGraph, rollupBatch, updateTaskStatus } from './orchestrate.mjs';
-import { codexReview, buildPlanReviewPrompt, buildDiffReviewPrompt } from './codex-bridge.mjs';
-import { commitWork } from './commit.mjs';
+import { parseTelemetry } from './telemetry.mjs';
+import { buildGraph, rollupBatch, parseTask } from './orchestrate.mjs';
 import { warn, readWarnings } from './warn.mjs';
-import { discoverLibraryDocs } from './docs.mjs';
-import { extractResearchTopics, researchTopics, deepResearch, parseExternalDocs, crawlDocs } from './research.mjs';
-import { extractApiReferences, validateApiReferences } from './validate-api.mjs';
-import { searchPatterns } from './patterns.mjs';
+import { parseExternalDocs } from './research.mjs';
 import { captureBaseline, checkForChanges } from './monitor.mjs';
 import { enableReviewGate, disableReviewGate, reviewGateStatus } from './review-gate.mjs';
-import { validateWithRetry } from './validate-review.mjs';
-import { readFile, writeFile, mkdir, readdir } from 'node:fs/promises';
+import { readFile, readdir } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
-import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { matchGlob } from './glob.mjs';
-import { assertSupportedCli, detectKimiCli, resolveEffort, MIN_KIMI_CODE_VERSION } from './kimi-cli.mjs';
-import { loadRolePrompt, composePrompt, listRoles } from './roles.mjs';
+import { detectKimiCli, compareSemver, kimiBin, MIN_KIMI_CODE_VERSION } from './kimi-cli.mjs';
+import { loadRolePrompt, listRoles } from './roles.mjs';
+import { run, git, remoteGitOpts } from './exec.mjs';
+import { flag } from './flags.mjs';
+import { timeoutMs } from './timeouts.mjs';
+import { getSessionsDir, getSessionDir } from './paths.mjs';
+
+export { runDispatch } from './dispatch.mjs';
 
 // ------------------------------------------------------------------
 // Registry
@@ -48,459 +47,38 @@ export function listCommands() {
 // Helpers
 // ------------------------------------------------------------------
 
-async function runDispatch(opts) {
-  // Fail fast on an unsupported/missing CLI before any state is written.
-  await assertSupportedCli();
-  await initSessionDir();
+/** Print a JSON error and exit non-zero. */
+function fail(obj, code = 1) {
+  console.log(JSON.stringify(typeof obj === 'string' ? { error: obj } : obj));
+  process.exit(code);
+}
+
+/** Explicit --session-id, else the first positional, else this repo's latest session. */
+async function resolveSessionId(opts, positional, { fallbackToLatest = true } = {}) {
+  const explicit = opts.session_id || positional?.[1];
+  if (explicit || !fallbackToLatest) return explicit || null;
   const repoPath = await findRepoRoot();
+  return (await readRepoSession(repoPath)) || (await getLatestSessionForRepo(repoPath))?.session_id || null;
+}
 
-  const prompt = opts.prompt;
-  const role = opts.role || 'coder';
-  const maxCostUsd = opts.max_cost !== undefined && opts.max_cost !== false
-    ? Number(opts.max_cost)
-    : Number(process.env.KIMI_MAX_COST_USD || 0);
-  if (Number.isNaN(maxCostUsd) || maxCostUsd < 0) {
-    throw new Error(`Invalid --max-cost "${opts.max_cost}" — expected a positive USD number`);
-  }
-  const background = opts.background === true || opts.background === 'true';
-  const model = opts.model || '';
-  const sessionId = opts.session_id || crypto.randomUUID();
-  const mode = opts.mode || 'crank';
-  // Per-mode effort defaults (T-20); explicit --effort always wins.
-  const { effort, source: effortSource } = resolveEffort({
-    explicit: opts.effort,
-    mode,
-    off: opts.effort_default === 'off' || process.env.KIMI_EFFORT_DEFAULTS === 'off',
+function readStdin() {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    process.stdin.setEncoding('utf-8');
+    process.stdin.on('data', (c) => { data += c; });
+    process.stdin.on('end', () => resolve(data));
+    process.stdin.on('error', reject);
   });
-  const autoCommitPolicy = opts.auto_commit || 'on-clean';
-  const forceDispatch = opts.force_dispatch === true || opts.force_dispatch === 'true';
-  const skipPreflight = opts.skip_preflight === true || opts.skip_preflight === 'true';
-  const noContext = opts.no_context === true || opts.no_context === 'true';
-  const noDocs = opts.no_docs === true || opts.no_docs === 'true';
-  const research = opts.research === true || opts.research === 'true';
-  const deepResearchFlag = opts.deep_research === true || opts.deep_research === 'true';
-  const patterns = opts.patterns === true || opts.patterns === 'true';
-  const planReview = opts.plan_review === true || opts.plan_review === 'true';
-  const diffReview = opts.diff_review === true || opts.diff_review === 'true';
-  const tag = opts.tag || '';
-  const touchesPaths = opts.touches_paths ? opts.touches_paths.split(',').map((s) => s.trim()).filter(Boolean) : [];
-
-  const taskPath = opts.task_path ? path.resolve(opts.task_path) : null;
-  // Task-status auto-transition (T-17): the engine consumes status:
-  // frontmatter (crank-next picks 'ready', deps wait on 'completed'), so the
-  // broker writes it too. A status-write failure never breaks a dispatch.
-  const setTask = async (status) => {
-    if (!taskPath) return;
-    try {
-      await updateTaskStatus(taskPath, status);
-    } catch (e) {
-      await warn('task-status', e, 'info');
-    }
-  };
-
-  // Write initial meta envelope BEFORE any awaitable that can throw — guarantees
-  // safeUpdateMeta in the catch handler always has a file to merge into.
-  // baseline_sha is filled in after `git rev-parse` resolves below.
-  await writeMeta(sessionId, {
-    session_id: sessionId,
-    role,
-    effort,
-    effort_source: effortSource,
-    task_path: taskPath || '',
-    prompt,
-    model,
-    started_at: new Date().toISOString(),
-    status: 'running',
-    repo_path: repoPath,
-    mode,
-    auto_commit_policy: autoCommitPolicy,
-    tag,
-    touches_paths: touchesPaths,
-    baseline_sha: '',
-  });
-
-  try {
-    // Handle --resume: read latest session and optionally restore checkpoint.
-    // Native resume (Kimi Code 0.x `--session <id>`) continues the actual Kimi
-    // session; it replaces the old "Continue from previous session" prompt hack.
-    let resumeSessionId = '';
-    if (opts.resume === true || opts.resume === 'true') {
-      const latest = await readRepoSession(repoPath);
-      if (latest) {
-        const forceResume = opts.force_resume === true || opts.force_resume === 'true';
-        if (!forceResume) {
-          const checkpoints = await listCheckpoints(repoPath);
-          const cp = checkpoints.find((c) => c.session_id === latest);
-          if (cp) {
-            const restored = await restoreCheckpoint(latest, repoPath);
-            if (!restored.ok) {
-              await updateMeta(sessionId, { status: 'blocked', reason: 'checkpoint-conflict', finished_at: new Date().toISOString() });
-              await setTask('failed');
-              return { status: 'blocked', reason: 'checkpoint-conflict', session_id: sessionId, resume_target: latest, error: restored.error, exitCode: 5 };
-            }
-          }
-        }
-        let kimiSessionId = '';
-        try {
-          kimiSessionId = (await readMeta(latest)).kimi_session_id || '';
-        } catch { /* meta unreadable — treated as missing */ }
-        if (!kimiSessionId) {
-          const error = `Latest session ${latest} has no recorded Kimi session id (it predates native resume). Start a fresh crank instead of --resume.`;
-          await updateMeta(sessionId, { status: 'failed', reason: 'resume-unavailable', finished_at: new Date().toISOString() });
-          return { status: 'failed', reason: 'resume-unavailable', session_id: sessionId, error, exitCode: 1 };
-        }
-        resumeSessionId = kimiSessionId;
-      }
-    }
-
-    // Resolve baseline SHA
-    let baselineSha = '';
-    try {
-      const { execFile } = await import('node:child_process');
-      baselineSha = (await new Promise((resolve) => {
-        execFile('git', ['rev-parse', 'HEAD'], { cwd: repoPath }, (err, stdout) => {
-          resolve(err ? '' : stdout.trim());
-        });
-      })) || '';
-    } catch (e) {
-      await warn('broker', e, 'info');
-      baselineSha = '';
-    }
-    await updateMeta(sessionId, { baseline_sha: baselineSha });
-
-    // Origin-state awareness
-    if (!forceDispatch && touchesPaths.length > 0) {
-      const origin = await fetchAndCompare(touchesPaths, repoPath);
-      if (origin.diverged) {
-        await updateMeta(sessionId, { status: 'blocked', reason: 'origin-diverged', finished_at: new Date().toISOString() });
-        await setTask('failed');
-        return { status: 'blocked', reason: 'origin-diverged', session_id: sessionId, conflicting_paths: origin.conflicting_paths, exitCode: 2 };
-      }
-    }
-
-    // Preflight checks
-    if (!skipPreflight && opts.task_path) {
-      const pf = await preflight(path.resolve(opts.task_path), repoPath);
-      if (pf.status === 'already-done') {
-        await updateMeta(sessionId, { status: 'skipped', reason: 'already-done', finished_at: new Date().toISOString() });
-        await setTask('completed');
-        return { status: 'skipped', reason: 'already-done', session_id: sessionId, findings: pf.findings, exitCode: 0 };
-      }
-      if (pf.status === 'buggy-evals') {
-        await updateMeta(sessionId, { status: 'blocked', reason: 'buggy-evals', finished_at: new Date().toISOString() });
-        await setTask('failed');
-        return { status: 'blocked', reason: 'buggy-evals', session_id: sessionId, findings: pf.findings, exitCode: 3 };
-      }
-    }
-
-  // Context injection
-  let finalPrompt = opts.prompt;
-  if (!noContext && touchesPaths.length > 0) {
-    try {
-      const ctx = await discoverContext(touchesPaths, repoPath);
-      if (ctx) finalPrompt = ctx + '\n' + finalPrompt;
-    } catch (e) {
-      await warn('context', e, 'warning');
-    }
-  }
-
-  // Library docs injection (Context7 default; Firecrawl/Tavily fallback)
-  if (!noDocs && touchesPaths.length > 0) {
-    try {
-      const docs = await discoverLibraryDocs(touchesPaths, repoPath, { provider: opts.docs_provider });
-      if (docs) finalPrompt = docs + '\n' + finalPrompt;
-    } catch (e) {
-      await warn('docs', e, 'warning');
-    }
-  }
-
-  // Web research (Tavily/Exa)
-  if (research && opts.task_path) {
-    try {
-      const taskSpec = await readFile(path.resolve(opts.task_path), 'utf-8');
-      const topics = extractResearchTopics(taskSpec);
-      if (topics.length > 0) {
-        const researchCtx = await researchTopics(topics);
-        if (researchCtx) finalPrompt = researchCtx + '\n' + finalPrompt;
-      }
-    } catch (e) {
-      await warn('research', e, 'warning');
-    }
-  }
-
-  // Code patterns (Exa semantic search)
-  if (patterns && opts.task_path) {
-    try {
-      const taskSpec = await readFile(path.resolve(opts.task_path), 'utf-8');
-      const topics = extractResearchTopics(taskSpec);
-      if (topics.length > 0) {
-        const patternCtx = await searchPatterns(topics);
-        if (patternCtx) finalPrompt = patternCtx + '\n' + finalPrompt;
-      }
-    } catch (e) {
-      await warn('patterns', e, 'warning');
-    }
-  }
-
-  // Deep research (Tavily async /research task → cited brief)
-  if (deepResearchFlag && opts.task_path) {
-    try {
-      const taskSpec = await readFile(path.resolve(opts.task_path), 'utf-8');
-      const topics = extractResearchTopics(taskSpec);
-      if (topics.length > 0) {
-        const brief = await deepResearch(topics);
-        if (brief) finalPrompt = brief + '\n' + finalPrompt;
-      }
-    } catch (e) {
-      await warn('research', e, 'warning');
-    }
-  }
-
-  // External docs: baseline every URL for monitoring; lines carrying a
-  // quoted instruction (https://site "find pages on X") are crawled via
-  // Tavily and the collected docs injected into the prompt (capped).
-  const externalDocs = [];
-  if (opts.task_path) {
-    try {
-      const taskSpec = await readFile(path.resolve(opts.task_path), 'utf-8');
-      const entries = parseExternalDocs(taskSpec);
-      const snapshotDir = path.join(repoPath, '.kimi', 'state', 'monitors');
-      const crawlCap = Number(process.env.KIMI_CTX_CAP_DOCS_BYTES || 8 * 1024);
-      for (const entry of entries) {
-        externalDocs.push(entry.url);
-        await captureBaseline(entry.url, snapshotDir);
-        if (entry.instruction) {
-          const crawled = await crawlDocs(entry.url, entry.instruction);
-          if (crawled && crawled.content) {
-            const body = crawled.content.slice(0, crawlCap);
-            finalPrompt =
-              `=== CRAWLED DOCS: ${entry.url} — "${entry.instruction}" (read-only reference) ===\n\n` +
-              `${body}${crawled.content.length > crawlCap ? '...' : ''}\n` + finalPrompt;
-            for (const u of crawled.urls.slice(0, 5)) {
-              externalDocs.push(u);
-              await captureBaseline(u, snapshotDir);
-            }
-          }
-        }
-      }
-    } catch (e) {
-      await warn('monitor', e, 'info');
-    }
-  }
-
-    // Plan review via Codex (optional)
-    if (planReview && opts.task_path) {
-      try {
-        const taskSpec = await readFile(path.resolve(opts.task_path), 'utf-8');
-        const review = await codexReview(buildPlanReviewPrompt(taskSpec, ''), {
-          outputDir: path.join(repoPath, '.kimi', 'state'),
-          taskId: sessionId,
-        });
-        if (review.verdict === 'CONCERN' || review.verdict === 'DIFFERENT_APPROACH') {
-          await updateMeta(sessionId, { status: 'paused', reason: 'plan-review', verdict: review.verdict, finished_at: new Date().toISOString() });
-          await setTask('failed');
-          return { status: 'paused', reason: 'plan-review', session_id: sessionId, verdict: review.verdict, detail: review.reason, exitCode: 4 };
-        }
-      } catch (e) {
-        await warn('codex', e, 'warning');
-      }
-    }
-
-    // Role system prompt goes at the head of the composed prompt — this
-    // replaces the legacy `--agent-file` mechanism on Kimi Code 0.x.
-    const rolePrompt = await loadRolePrompt(role, { workDir: repoPath });
-    finalPrompt = composePrompt(rolePrompt, finalPrompt);
-
-    // All gates passed — the task is genuinely underway now.
-    await setTask('in-progress');
-
-    if (background) {
-      // Hand off to a DETACHED supervisor (re-exec of this broker running
-      // `supervise`): it owns the crank for its whole life — watchdogs,
-      // close-handler terminal status, auto-commit, telemetry — while this
-      // process exits immediately. Persist everything the supervisor needs
-      // in meta; it re-reads the envelope from there.
-      await updateMeta(sessionId, {
-        prompt: finalPrompt,
-        resume_session_id: resumeSessionId,
-        max_cost_usd: maxCostUsd,
-      });
-      const result = await spawnSupervisor({ sessionId, repoPath });
-      return { ...result, exitCode: 0 };
-    }
-
-    // Foreground: merge the assembled prompt into the already-written meta
-    await updateMeta(sessionId, { prompt: finalPrompt });
-
-    let result = await invokeKimi({ prompt: finalPrompt, model, sessionId, background: false, cwd: repoPath, resumeSessionId, effort, maxCostUsd });
-
-    // Record the real Kimi session id for native resume/handoff.
-    if (result.kimiSessionId) {
-      await updateMeta(sessionId, { kimi_session_id: result.kimiSessionId });
-    }
-
-    // Timeout / idle-watchdog / max-cost kill is terminal — fail fast with
-    // exit code 6, leave work uncommitted so the supervisor can inspect.
-    if (result.timedOut) {
-      const reason = result.timeoutReason === 'max-cost' ? 'max-cost' : 'timeout';
-      await updateMeta(sessionId, {
-        status: 'failed', reason, exit_code: result.exitCode,
-        committed: false, finished_at: new Date().toISOString(),
-        hint: `${reason} — raise KIMI_IDLE_TIMEOUT_MS (idle) or KIMI_DISPATCH_TIMEOUT_MS (wall-clock) to allow longer cranks`,
-      });
-      await setTask('failed');
-      await writeRepoSession(repoPath, sessionId);
-      return { ...result, status: 'failed', reason, committed: false, exitCode: 6 };
-    }
-
-    // Structured review/challenge output is schema-validated: one correction
-    // retry, then a flagged pass-through (a malformed review is still delivered).
-    if ((mode === 'review' || mode === 'challenge') && result.exitCode === 0) {
-      const outcome = await validateWithRetry({
-        mode,
-        result,
-        invokeRetry: (note, resumeId) =>
-          invokeKimi({
-            prompt: resumeId ? note : finalPrompt + '\n\n' + note,
-            model, sessionId, background: false, cwd: repoPath,
-            resumeSessionId: resumeId, effort,
-          }),
-      });
-      if (outcome.retried) {
-        if (outcome.validation.ok) {
-          if (outcome.result.kimiSessionId) {
-            await updateMeta(sessionId, { kimi_session_id: outcome.result.kimiSessionId });
-          }
-          await updateMeta(sessionId, { validation_retried: true });
-          result = outcome.result;
-        } else {
-          await updateMeta(sessionId, { validation_failed: true, validation_errors: outcome.validation.errors });
-          await warn('validate', `Review output failed schema validation after retry: ${outcome.validation.errors.join('; ')}`, 'warning');
-        }
-      }
-    }
-
-    // Capture diff immediately after Kimi returns
-    const postDiff = await getWorkingDiff(repoPath);
-
-    // Post-write API validation (Tavily)
-    const forceCommit = opts.force_commit === true || opts.force_commit === 'true';
-    if (postDiff.trim()) {
-      try {
-        const refs = extractApiReferences(postDiff);
-        if (refs.length > 0) {
-          const validation = await validateApiReferences(refs);
-          if (!validation.valid && !forceCommit) {
-            await updateMeta(sessionId, {
-              status: result.exitCode === 0 ? 'completed' : 'failed',
-              exit_code: result.exitCode, finished_at: new Date().toISOString(),
-              api_validation_concerns: validation.concerns, committed: false,
-            });
-            await setTask('failed');
-            await writeRepoSession(repoPath, sessionId);
-            return { ...result, status: 'paused', reason: 'api-validation', api_validation: validation.concerns, committed: false, exitCode: 4 };
-          }
-        }
-      } catch (e) {
-        await warn('validate-api', e, 'warning');
-      }
-    }
-
-    // Diff review via Codex (optional)
-    if (diffReview) {
-      try {
-        if (postDiff.trim()) {
-          const review = await codexReview(buildDiffReviewPrompt(postDiff, sessionId), {
-            outputDir: path.join(repoPath, '.kimi', 'state'), taskId: sessionId,
-          });
-          if (review.verdict === 'REVISE' || review.verdict === 'REJECT') {
-            await updateMeta(sessionId, {
-              status: result.exitCode === 0 ? 'completed' : 'failed',
-              exit_code: result.exitCode, finished_at: new Date().toISOString(),
-              diff_review_verdict: review.verdict, committed: false,
-            });
-            await setTask('failed');
-            await writeRepoSession(repoPath, sessionId);
-            return { ...result, status: 'paused', reason: 'diff-review', diff_review: review.verdict, committed: false, exitCode: 4 };
-          }
-        }
-      } catch (e) {
-        await warn('codex', e, 'warning');
-      }
-    }
-
-    await updateMeta(sessionId, {
-      status: result.exitCode === 0 ? 'completed' : 'failed',
-      exit_code: result.exitCode, finished_at: new Date().toISOString(),
-      // A non-zero exit carries the stderr tail so /kimi:status shows a real
-      // diagnostic instead of a bare "failed".
-      ...(result.exitCode !== 0 && result.stderrTail ? { error: result.stderrTail } : {}),
-    });
-    await setTask(result.exitCode === 0 ? 'completed' : 'failed');
-
-    // Durably commit Kimi's work per auto_commit_policy. Reaching here means
-    // no review/validation early-return fired, so the diff is clean to commit.
-    try {
-      const m = await readMeta(sessionId);
-      const c = await commitWork(repoPath, sessionId, m, { exitCode: result.exitCode, retries: result.retries ?? 0 });
-      await updateMeta(sessionId, { committed: c.committed, commit_sha: c.commit_sha, commit_reason: c.reason });
-    } catch (e) {
-      await warn('commit', e, 'warning');
-    }
-
-    await writeRepoSession(repoPath, sessionId);
-
-    // External doc monitoring: check for changes before commit
-    if (externalDocs.length > 0) {
-      try {
-        const snapshotDir = path.join(repoPath, '.kimi', 'state', 'monitors');
-        for (const url of externalDocs) {
-          const check = await checkForChanges(url, snapshotDir);
-          if (check && check.changed) {
-            await warn('monitor', `External docs changed during session: ${url}`, 'warning');
-          }
-        }
-      } catch (e) {
-        await warn('monitor', e, 'info');
-      }
-    }
-
-    return { ...result, exitCode: 0 };
-  } catch (err) {
-    // Bootstrap-safe: writeMeta at the top of runDispatch guarantees meta exists,
-    // but safeUpdateMeta falls back to writeMeta if the file was deleted/missing.
-    try {
-      await safeUpdateMeta(sessionId, {
-        status: 'failed',
-        error: err.message,
-        finished_at: new Date().toISOString(),
-      });
-    } catch (innerErr) {
-      await warn('broker', innerErr, 'error');
-    }
-    throw err;
-  } finally {
-    // Always attempt to attach telemetry (warns-not-throws preserves prior behavior).
-    // Skips silently for background dispatches where Kimi is still running — the
-    // background close handler in job-control.mjs:71 attaches telemetry on close.
-    if (!background) {
-      try {
-        await attachTelemetry(sessionId, getSessionsDir());
-      } catch (e) {
-        await warn('telemetry', e, 'warning');
-      }
-    }
-  }
 }
 
 /**
  * Default batch-wave wait budget: the per-crank hard cap
- * (KIMI_DISPATCH_TIMEOUT_MS, default 30m) plus a 60s margin so a healthy
+ * (KIMI_DISPATCH_TIMEOUT_MS, default 40m) plus a 60s margin so a healthy
  * crank is never cancelled at the old flat 10-minute deadline. Read at call
  * time so env overrides apply.
  */
 export function batchWaitDefaultMs() {
-  return Number(process.env.KIMI_DISPATCH_TIMEOUT_MS || 30 * 60 * 1000) + 60000;
+  return timeoutMs('KIMI_DISPATCH_TIMEOUT_MS') + 60000;
 }
 
 async function waitForSessions(sessionIds, timeoutMs = batchWaitDefaultMs()) {
@@ -513,13 +91,13 @@ async function waitForSessions(sessionIds, timeoutMs = batchWaitDefaultMs()) {
       if (!running) {
         try {
           let meta = await readMeta(id);
-          // Supervisor died before its close handler ran → reconcile
-          // (interrupted + salvage commit) instead of waiting for the
-          // deadline and force-cancelling a session that is already gone.
-          if (['running', 'pending'].includes(meta.status)) {
+          // Supervisor died before finalizing → reconcile (interrupted +
+          // salvage commit) instead of waiting for the deadline and
+          // force-cancelling a session that is already gone.
+          if (LIVE_STATUSES.has(meta.status)) {
             meta = await reconcileDeadSession(id, meta);
           }
-          if (['completed', 'failed', 'cancelled', 'interrupted'].includes(meta.status)) {
+          if (TERMINAL_STATUSES.has(meta.status)) {
             pending.delete(id);
           }
         } catch {
@@ -543,45 +121,14 @@ async function waitForSessions(sessionIds, timeoutMs = batchWaitDefaultMs()) {
   return stuck;
 }
 
-async function parseTaskFile(taskPath) {
-  let content;
-  try {
-    content = await readFile(taskPath, 'utf-8');
-  } catch {
-    return null;
-  }
-  const id = content.match(/^id:\s*(.+)$/m)?.[1]?.trim() || path.basename(taskPath, '.md');
-  const status = content.match(/^status:\s*(.+)$/m)?.[1]?.trim() || 'ready';
-  const priority = content.match(/^priority:\s*(.+)$/m)?.[1]?.trim() || 'P2';
-  const title = content.match(/^title:\s*(.+)$/m)?.[1]?.trim() || id;
-
-  const dependsOn = [];
-  const depMatch = content.match(/depends_on:\s*\n((?:\s+-\s+.*\n?)+)/);
-  if (depMatch) {
-    const lines = depMatch[1].split('\n').filter((l) => l.trim().startsWith('-'));
-    for (const line of lines) {
-      const v = line.replace(/^\s+-\s+/, '').trim();
-      if (v && v !== '[]') dependsOn.push(v);
-    }
-  }
-
-  const touchesPaths = [];
-  const tpMatch = content.match(/touches_paths:\s*\n((?:\s+-\s+.*\n?)+)/);
-  if (tpMatch) {
-    const lines = tpMatch[1].split('\n').filter((l) => l.trim().startsWith('-'));
-    for (const line of lines) {
-      const v = line.replace(/^\s+-\s+/, '').trim();
-      if (v) touchesPaths.push(v);
-    }
-  }
-
-  return { id, status, priority, title, depends_on: dependsOn, touches_paths: touchesPaths, path: taskPath };
-}
-
 function priorityValue(p) {
   if (p === 'P0') return 0;
   if (p === 'P1') return 1;
   return 2;
+}
+
+function taskPrompt(task) {
+  return `Execute the following task:\n\nTask ID: ${task.id}\nTitle: ${task.title}\n\n${task.path}`;
 }
 
 // ------------------------------------------------------------------
@@ -589,93 +136,79 @@ function priorityValue(p) {
 // ------------------------------------------------------------------
 
 async function cmdDispatch(opts) {
-  if (!opts.prompt) {
-    console.log(JSON.stringify({ error: 'Missing required --prompt <text>' }));
-    process.exit(1);
+  if (opts.prompt_file !== undefined) {
+    if (opts.prompt) fail('--prompt and --prompt-file are mutually exclusive — pick one');
+    const src = opts.prompt_file;
+    if (src === true) fail('--prompt-file needs a path (or - for stdin)');
+    try {
+      opts.prompt = src === '-' ? await readStdin() : await readFile(path.resolve(src), 'utf-8');
+    } catch (e) {
+      fail(`Cannot read --prompt-file ${src}: ${e.message}`);
+    }
+    delete opts.prompt_file;
   }
-  const wantsFresh = opts.fresh === true || opts.fresh === 'true';
-  const wantsResume = opts.resume === true || opts.resume === 'true';
-  if (wantsFresh && wantsResume) {
-    console.log(JSON.stringify({ error: '--fresh and --resume are contradictory — pick one' }));
-    process.exit(1);
+  if (!opts.prompt || opts.prompt === true || !String(opts.prompt).trim()) {
+    fail('Missing required --prompt <text> (or --prompt-file <path|->)');
+  }
+  if (flag(opts, 'fresh') && flag(opts, 'resume')) {
+    fail('--fresh and --resume are contradictory — pick one');
+  }
+  if (opts.continue_session !== undefined) {
+    if (opts.continue_session === true) fail('--continue-session needs a session id');
+    if (flag(opts, 'resume') || flag(opts, 'fresh')) fail('--continue-session cannot be combined with --resume or --fresh');
   }
   const result = await runDispatch(opts);
-  if (result.exitCode && result.exitCode !== 0) {
-    console.log(JSON.stringify(result));
-    process.exit(result.exitCode);
-  }
   console.log(JSON.stringify(result));
+  if (result.exitCode) process.exit(result.exitCode);
 }
 
 async function cmdStatus(opts, positional) {
   await initSessionDir();
   // Explicit --session-id wins; otherwise the first positional is the id
   // (README: /kimi:status task-abc123).
-  const sessionId = opts.session_id || positional?.[1];
-  if (sessionId) {
-    try {
-      let meta = await readMeta(sessionId);
-      meta.running = await isRunning(sessionId);
-      // A dead supervisor must not leave the session reporting 'running'
-      // forever — reconcile to 'interrupted' (and salvage per policy).
-      if (!meta.running && ['running', 'pending'].includes(meta.status)) {
-        meta = await reconcileDeadSession(sessionId, meta);
-        meta.running = false;
-      }
-      if (meta.kimi_session_id) {
-        meta.handoff = `kimi --session ${meta.kimi_session_id}`;
-        meta.visualize = `kimi vis ${meta.kimi_session_id}`;
-      }
-      console.log(JSON.stringify(meta));
-    } catch (e) {
-      // A present-but-unparseable meta.json is NOT "not found" — say so.
-      const corrupted = e && e.code !== 'ENOENT' && (await metaExists(sessionId));
-      console.log(JSON.stringify(corrupted
-        ? { error: 'Session meta corrupted', session_id: sessionId, detail: e.message }
-        : { error: 'Session not found' }));
-      process.exit(1);
+  const sessionId = await resolveSessionId(opts, positional, { fallbackToLatest: false });
+  if (!sessionId) {
+    console.log(JSON.stringify({ sessions: await listSessions() }));
+    return;
+  }
+  try {
+    let meta = await readMeta(sessionId);
+    meta.running = LIVE_STATUSES.has(meta.status) ? await isRunning(sessionId) : false;
+    // A dead supervisor must not leave the session reporting 'running'
+    // forever — reconcile to 'interrupted' (and salvage per policy).
+    if (!meta.running && LIVE_STATUSES.has(meta.status)) {
+      meta = await reconcileDeadSession(sessionId, meta);
+      meta.running = false;
     }
-  } else {
-    const sessions = await listSessions();
-    console.log(JSON.stringify({ sessions }));
+    if (meta.kimi_session_id) {
+      meta.handoff = `${kimiBin()} --session ${meta.kimi_session_id}`;
+      meta.visualize = `${kimiBin()} vis ${meta.kimi_session_id}`;
+    }
+    console.log(JSON.stringify(meta));
+  } catch (e) {
+    // A present-but-unparseable meta.json is NOT "not found" — say so.
+    const corrupted = e && e.code !== 'ENOENT' && (await metaExists(sessionId));
+    fail(corrupted
+      ? { error: 'Session meta corrupted', session_id: sessionId, detail: e.message }
+      : { error: 'Session not found' });
   }
 }
 
 async function cmdResult(opts, positional) {
-  const sessionId = opts.session_id || positional?.[1];
-  const raw = opts.raw === true || opts.raw === 'true';
-
-  if (!sessionId) {
-    const repoPath = await findRepoRoot();
-    const latest = await readRepoSession(repoPath) || (await getLatestSessionForRepo(repoPath))?.session_id;
-    if (!latest) {
-      console.log(JSON.stringify({ error: 'No session found' }));
-      process.exit(1);
-    }
-    return cmdResult({ ...opts, session_id: latest });
-  }
-
-  const sessDir = path.join(getSessionsDir(), sessionId);
-  const outputFile = path.join(sessDir, 'output.jsonl');
-
-  if (raw) {
-    try {
-      const data = await readFile(outputFile, 'utf-8');
-      console.log(data);
-    } catch {
-      console.log(JSON.stringify({ error: 'No output captured yet' }));
-      process.exit(1);
-    }
-    return;
-  }
+  const sessionId = await resolveSessionId(opts, positional);
+  if (!sessionId) fail('No session found');
 
   let data;
   try {
-    data = await readFile(outputFile, 'utf-8');
+    data = await readFile(path.join(getSessionDir(sessionId), 'output.jsonl'), 'utf-8');
   } catch {
-    console.log(JSON.stringify({ error: 'No output captured yet' }));
-    process.exit(1);
+    fail('No output captured yet');
   }
+  if (flag(opts, 'raw')) {
+    console.log(data);
+    return;
+  }
+
   const lines = data.trim().split('\n').filter(Boolean);
   for (let i = lines.length - 1; i >= 0; i--) {
     let obj;
@@ -690,7 +223,7 @@ async function cmdResult(opts, positional) {
       try {
         const meta = await readMeta(sessionId);
         if (meta.kimi_session_id) {
-          console.error(`[handoff] reopen this run in Kimi: kimi --session ${meta.kimi_session_id}`);
+          console.error(`[handoff] reopen this run in Kimi: ${kimiBin()} --session ${meta.kimi_session_id}`);
         }
       } catch { /* meta missing — no handoff */ }
       return;
@@ -700,42 +233,28 @@ async function cmdResult(opts, positional) {
 }
 
 async function cmdCancel(opts, positional) {
-  const sessionId = opts.session_id || positional?.[1];
-  if (!sessionId) {
-    const repoPath = await findRepoRoot();
-    const latest = await readRepoSession(repoPath) || (await getLatestSessionForRepo(repoPath))?.session_id;
-    if (!latest) {
-      console.log(JSON.stringify({ error: 'No session found' }));
-      process.exit(1);
-    }
-    return cmdCancel({ ...opts, session_id: latest });
-  }
-  const result = await cancelSession(sessionId);
-  console.log(JSON.stringify(result));
+  const sessionId = await resolveSessionId(opts, positional);
+  if (!sessionId) fail('No session found');
+  console.log(JSON.stringify(await cancelSession(sessionId)));
 }
 
 async function cmdDiffCapture(opts) {
-  const sessionId = opts.session_id;
-  const phase = opts.phase;
-  const repoPath = await findRepoRoot();
-  await captureDiff(sessionId, phase, repoPath);
+  if (!opts.session_id || !opts.phase) fail('Usage: diff-capture --session-id <id> --phase <pre|post>');
+  await captureDiff(opts.session_id, opts.phase, await findRepoRoot());
 }
 
 async function cmdBranchDiff(opts) {
   const base = opts.base || 'main';
   try {
-    const diff = await getBranchDiff(base);
-    console.log(diff);
+    console.log(await getBranchDiff(base, await findRepoRoot()));
   } catch (e) {
     // An invalid ref (e.g. --base mian) must be loud, not an empty diff.
-    console.log(JSON.stringify({ error: `branch-diff failed for base "${base}": ${e.message}` }));
-    process.exit(1);
+    fail(`branch-diff failed for base "${base}": ${e.message}`);
   }
 }
 
 async function cmdWorkingDiff() {
-  const diff = await getWorkingDiff();
-  console.log(diff);
+  console.log(await getWorkingDiff(await findRepoRoot()));
 }
 
 async function cmdLatestSession() {
@@ -745,22 +264,16 @@ async function cmdLatestSession() {
 }
 
 async function cmdWatch(opts) {
-  const sessionId = opts.session_id;
-  const verbose = opts.verbose === true || opts.verbose === 'true';
-  if (!sessionId) {
-    console.log(JSON.stringify({ error: 'Missing --session-id' }));
-    process.exit(1);
-  }
-  await watchSession(sessionId, { verbose });
+  if (!opts.session_id) fail('Missing --session-id');
+  await watchSession(opts.session_id, { verbose: flag(opts, 'verbose') });
 }
 
 // ------------------------------------------------------------------
 // supervise — INTERNAL. Runs the background crank for a session dispatched
-// with --background. Spawned detached by spawnSupervisor (job-control.mjs)
-// as a re-exec of this broker; never invoked by users, not in the README.
-// Its stdout/stderr are file descriptors on the session's output/log files,
-// so this handler writes NOTHING to stdout — diagnostics go to stderr
-// (which lands in kimi.log).
+// with --background, through the SAME pipeline as a foreground dispatch.
+// Spawned detached by spawnSupervisor (job-control.mjs) as a re-exec of this
+// broker; never invoked by users, not in the README. Its stdio goes to
+// <session>/supervisor.log.
 // ------------------------------------------------------------------
 
 async function cmdSupervise(opts) {
@@ -770,35 +283,11 @@ async function cmdSupervise(opts) {
     process.exit(1);
   }
   try {
-    const meta = await readMeta(sessionId);
-    await startBackground({
-      sessionId,
-      role: meta.role || '',
-      prompt: meta.prompt,
-      model: meta.model || '',
-      effort: meta.effort || '',
-      mode: meta.mode || 'crank',
-      autoCommitPolicy: meta.auto_commit_policy || 'on-clean',
-      tag: meta.tag || '',
-      taskPath: meta.task_path || '',
-      touchesPaths: meta.touches_paths || [],
-      baselineSha: meta.baseline_sha || '',
-      repoPath: meta.repo_path,
-      resumeSessionId: meta.resume_session_id || '',
-      maxCostUsd: meta.max_cost_usd ?? 0,
-    });
-    // Do NOT exit here: the crank's pipes/timers/close handler own the rest
-    // of this process's lifetime. It exits naturally when they settle.
+    const r = await superviseSession(sessionId);
+    process.stderr.write(`supervise: ${sessionId} finished: ${r.status}\n`);
   } catch (e) {
-    process.stderr.write(`supervise: ${e.message}\n`);
-    try {
-      await updateMeta(sessionId, {
-        status: 'failed',
-        error: `supervise failed to start: ${e.message}`,
-        finished_at: new Date().toISOString(),
-      });
-    } catch { /* meta gone — nothing left to do */ }
-    process.exit(1);
+    process.stderr.write(`supervise: ${e.stack || e.message}\n`);
+    process.exitCode = 1;
   }
 }
 
@@ -806,11 +295,11 @@ async function cmdReport(opts) {
   const since = opts.since;
   const tag = opts.tag;
   const format = opts.format || 'md';
-  const sessions = await listSessions();
-  let filtered = sessions;
+  let filtered = await listSessions();
 
   if (since) {
     const sinceDate = new Date(since);
+    if (Number.isNaN(sinceDate.getTime())) fail(`Invalid --since "${since}" — expected an ISO date`);
     filtered = filtered.filter((s) => new Date(s.started_at) >= sinceDate);
   } else if (!tag) {
     // The 24h default window applies only when NEITHER --since nor --tag was
@@ -829,7 +318,7 @@ async function cmdReport(opts) {
       const dur = s.started_at && s.finished_at
         ? Math.round((new Date(s.finished_at) - new Date(s.started_at)) / 1000) + 's' : '-';
       const tok = s.telemetry ? ((s.telemetry.prompt_tokens || 0) + (s.telemetry.completion_tokens || 0)) : '-';
-      console.log(`${s.session_id?.slice(0,8)}\t${s.status}\t${dur}\t${s.committed ? 'yes' : 'no'}\t${s.commit_sha?.slice(0,7) || '-'}\t${tok}`);
+      console.log(`${s.session_id?.slice(0, 8)}\t${s.status}\t${dur}\t${s.committed ? 'yes' : 'no'}\t${s.commit_sha?.slice(0, 7) || '-'}\t${tok}`);
     }
   } else {
     console.log(renderReport(filtered));
@@ -837,72 +326,51 @@ async function cmdReport(opts) {
 }
 
 async function cmdTelemetry(opts) {
-  const sessionId = opts.session_id;
-  if (!sessionId) {
-    console.log(JSON.stringify({ error: 'Missing --session-id' }));
-    process.exit(1);
-  }
-  const sessionsDir = getSessionsDir();
-  const telem = await parseTelemetry(path.join(sessionsDir, sessionId, 'output.jsonl'));
-  if (!telem) {
-    console.log(JSON.stringify({ error: 'No telemetry found' }));
-    process.exit(1);
-  }
+  if (!opts.session_id) fail('Missing --session-id');
+  const telem = await parseTelemetry(path.join(getSessionDir(opts.session_id), 'output.jsonl'));
+  if (!telem) fail('No telemetry found');
   console.log(JSON.stringify(telem));
 }
 
 async function cmdCheckpoint(opts) {
   const sessionId = opts.session_id;
-  const doRestore = opts.restore === true || opts.restore === 'true';
-  const doList = opts.list === true || opts.list === 'true';
   const repoPath = await findRepoRoot();
 
-  if (doList) {
+  if (flag(opts, 'list')) {
     console.log(JSON.stringify(await listCheckpoints(repoPath)));
     return;
   }
-  if (doRestore && sessionId) {
-    console.log(JSON.stringify(await restoreCheckpoint(sessionId, repoPath)));
+  if (flag(opts, 'restore') && sessionId) {
+    const r = await restoreCheckpoint(sessionId, repoPath);
+    console.log(JSON.stringify(r));
+    if (!r.ok) process.exit(1);
     return;
   }
   if (sessionId) {
-    const checkpoints = await listCheckpoints(repoPath);
-    const cp = checkpoints.find((c) => c.session_id === sessionId);
-    if (cp) {
-      console.log(JSON.stringify(cp));
-    } else {
-      console.log(JSON.stringify({ error: 'Checkpoint not found' }));
-      process.exit(1);
-    }
+    const cp = (await listCheckpoints(repoPath)).find((c) => c.session_id === sessionId);
+    if (!cp) fail('Checkpoint not found');
+    console.log(JSON.stringify(cp));
     return;
   }
-  console.log(JSON.stringify({ error: 'Usage: checkpoint --session-id <id> [--restore|--list]' }));
-  process.exit(1);
+  fail('Usage: checkpoint --session-id <id> [--restore] | checkpoint --list');
 }
 
 async function cmdMonitor(opts) {
   const repoPath = await findRepoRoot();
   const taskPath = opts.task_path;
-  const doCheck = opts.check === true || opts.check === 'true';
-
-  if (!taskPath) {
-    console.log(JSON.stringify({ error: 'Missing --task-path' }));
-    process.exit(1);
-  }
+  if (!taskPath) fail('Missing --task-path');
 
   let content;
   try {
     content = await readFile(path.resolve(taskPath), 'utf-8');
   } catch {
-    console.log(JSON.stringify({ error: 'Cannot read task file' }));
-    process.exit(1);
+    fail('Cannot read task file');
   }
 
   const urls = parseExternalDocs(content).map((e) => e.url);
-
   const snapshotDir = path.join(repoPath, '.kimi', 'state', 'monitors');
 
-  if (doCheck) {
+  if (flag(opts, 'check')) {
     const results = [];
     for (const url of urls) {
       const check = await checkForChanges(url, snapshotDir);
@@ -922,116 +390,126 @@ async function cmdMonitor(opts) {
 }
 
 async function cmdWarnings(opts) {
-  const repoPath = await findRepoRoot();
-  const since = opts.since;
-  const warnings = await readWarnings(repoPath, since);
-  console.log(JSON.stringify(warnings));
+  console.log(JSON.stringify(await readWarnings(await findRepoRoot(), opts.since)));
 }
 
-async function cmdCheckUpdate() {
-  const { execFile } = await import('node:child_process');
-  // The plugin repo root is resolved from THIS script's location, never from
-  // the caller's cwd — check-update/update must operate on kimi-plugin-cc,
-  // not on whatever repo the user happens to be working in.
-  const repoPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..', '..');
-  const pkg = JSON.parse(await readFile(path.join(repoPath, 'package.json'), 'utf-8'));
-  const localVersion = pkg.version;
+// The plugin root (the directory holding .claude-plugin/plugin.json),
+// resolved from THIS script — never from the caller's cwd.
+const PLUGIN_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 
-  let latestTag = 'v' + localVersion;
-  let behind = false;
-  try {
-    const stdout = await new Promise((resolve, reject) => {
-      execFile('git', ['ls-remote', '--tags', '--sort=-v:refname', 'origin'], { timeout: 10000, cwd: repoPath }, (err, stdout) => {
-        if (err) reject(err);
-        else resolve(stdout);
-      });
-    });
-    const lines = stdout.trim().split('\n');
-    for (const line of lines) {
-      const m = line.match(/refs\/tags\/(v[\d.]+)$/);
-      if (m) {
-        latestTag = m[1];
-        break;
-      }
-    }
-    behind = latestTag !== `v${localVersion}`;
-  } catch {
-    // offline or no git remote — skip
+async function cmdCheckUpdate() {
+  // plugin.json ships with every install (dev checkout and marketplace cache
+  // alike); package.json only exists in a dev checkout.
+  const manifest = JSON.parse(await readFile(path.join(PLUGIN_ROOT, '.claude-plugin', 'plugin.json'), 'utf-8'));
+  const localVersion = manifest.version;
+
+  const top = await git(['rev-parse', '--show-toplevel'], PLUGIN_ROOT);
+  if (top.code !== 0) {
+    // Marketplace install: a cached copy with no git metadata — the version
+    // can't be compared from here; Claude Code's plugin manager owns updates.
+    console.log(JSON.stringify({
+      local_version: localVersion,
+      latest_tag: null,
+      behind: null,
+      install: 'marketplace',
+      update_command: 'Run /plugin marketplace update ihciah-kimi, then /plugin to update kimi@ihciah-kimi, then /reload-plugins',
+    }));
+    return;
   }
+  const repoPath = top.stdout.trim();
+
+  let latest = null;
+  const r = await git(['ls-remote', '--tags', 'origin'], repoPath, remoteGitOpts());
+  if (r.code === 0) {
+    for (const line of r.stdout.split('\n')) {
+      const m = line.match(/refs\/tags\/v(\d+\.\d+\.\d+)$/);
+      if (m && (!latest || compareSemver(m[1], latest) > 0)) latest = m[1];
+    }
+  }
+  const cmp = latest ? compareSemver(latest, localVersion) : 0;
 
   console.log(JSON.stringify({
     local_version: localVersion,
-    latest_tag: latestTag.replace(/^v/, ''),
-    behind,
+    latest_tag: latest || localVersion,
+    behind: cmp > 0,
+    ahead: cmp < 0,
+    install: 'git',
+    ...(r.code !== 0 ? { offline: true } : {}),
     update_command: `cd ${JSON.stringify(repoPath)} && git pull && /reload-plugins`,
   }));
+}
+
+/** Common dispatch options for batch/next: never inherit a fixed --session-id. */
+function taskDispatchOpts(opts, task, extra = {}) {
+  const { session_id: _ignored, ...rest } = opts;
+  return {
+    ...rest,
+    prompt: taskPrompt(task),
+    role: 'coder',
+    task_path: task.path,
+    touches_paths: task.touches_paths.join(','),
+    ...extra,
+  };
 }
 
 async function cmdBatch(opts, positional) {
   const repoPath = await findRepoRoot();
   const pattern = positional[1];
-  if (!pattern) {
-    console.log(JSON.stringify({ error: 'Missing glob pattern' }));
-    process.exit(1);
-  }
+  if (!pattern) fail('Missing glob pattern');
 
   const maxParallel = parseInt(opts.max_parallel || '4', 10);
-  const forceDispatch = opts.force_dispatch === true || opts.force_dispatch === 'true';
-  const skipPreflight = opts.skip_preflight === true || opts.skip_preflight === 'true';
+  if (!Number.isInteger(maxParallel) || maxParallel < 1) fail(`Invalid --max-parallel "${opts.max_parallel}"`);
 
   const taskPaths = [];
   const baseDir = path.resolve(repoPath, path.dirname(pattern));
   const baseName = path.basename(pattern);
   try {
-    const entries = await readdir(baseDir);
-    for (const e of entries) {
+    for (const e of await readdir(baseDir)) {
       if (matchGlob(e, baseName)) taskPaths.push(path.join(baseDir, e));
     }
   } catch (e) {
-    await warn('batch', e, 'error');
-    console.log(JSON.stringify({ error: 'Cannot read task directory' }));
-    process.exit(1);
+    await warn('batch', e, 'error', repoPath);
+    fail('Cannot read task directory');
   }
+  if (taskPaths.length === 0) fail({ error: 'No tasks matched', pattern });
 
-  if (taskPaths.length === 0) {
-    console.log(JSON.stringify({ error: 'No tasks matched', pattern }));
-    process.exit(1);
-  }
-
+  // Waves hold tasks with disjoint touches_paths (tasks without scope run
+  // alone), at most maxParallel per wave; git index writes are serialized by
+  // commitWork's repo lock.
   const { waves } = await buildGraph(taskPaths, maxParallel);
-  const dispatched = [];
+  const sessionIds = [];
+  const errors = [];
 
   for (let w = 0; w < waves.length; w++) {
     const wave = waves[w];
     console.log(JSON.stringify({ wave: w + 1, total: waves.length, tasks: wave.map((t) => t.id) }));
 
-    const waveResults = await Promise.all(
-      wave.map((task) =>
-        runDispatch({
-          ...opts,
-          prompt: `Execute the following task:\n\nTask ID: ${task.id}\nTitle: ${task.title}\n\n${task.path}`,
-          role: 'coder',
-          task_path: task.path,
-          touches_paths: task.touches_paths.join(','),
-          background: true,
-          force_dispatch: forceDispatch,
-          skip_preflight: skipPreflight,
-        })
-      )
+    // allSettled: one task failing to dispatch must not abandon the
+    // supervisors its siblings already started.
+    const settled = await Promise.allSettled(
+      wave.map((task) => runDispatch(taskDispatchOpts(opts, task, { background: true }))),
     );
+    const started = [];
+    settled.forEach((r, i) => {
+      if (r.status === 'rejected') {
+        errors.push({ task: wave[i].id, error: r.reason?.message || String(r.reason) });
+        return;
+      }
+      const id = r.value.session_id || r.value.sessionId;
+      if (id) sessionIds.push(id);
+      if (id && r.value.status === 'started') started.push(id);
+    });
 
-    const sessionIds = waveResults.map((r) => r.sessionId).filter(Boolean);
-    dispatched.push(...waveResults);
-
-    const stuck = await waitForSessions(sessionIds);
+    const stuck = await waitForSessions(started);
     if (stuck.length > 0) {
       console.log(JSON.stringify({ warning: 'Some sessions did not complete', stuck }));
     }
   }
 
-  const allSessions = await listSessions();
-  const relevant = allSessions.filter((s) => dispatched.some((d) => d.sessionId === s.session_id));
-  console.log(JSON.stringify(rollupBatch(relevant)));
+  const wanted = new Set(sessionIds);
+  const relevant = (await listSessions()).filter((s) => wanted.has(s.session_id));
+  console.log(JSON.stringify({ ...rollupBatch(relevant), ...(errors.length ? { dispatch_errors: errors } : {}) }));
+  if (errors.length) process.exitCode = 1;
 }
 
 async function cmdNext(opts) {
@@ -1046,36 +524,21 @@ async function cmdNext(opts) {
     return;
   }
 
-  const tasks = [];
-  for (const f of files) {
-    if (!f.endsWith('.md')) continue;
-    const t = await parseTaskFile(path.join(tasksDir, f));
-    if (t && t.status === 'ready') tasks.push(t);
-  }
+  // Parse every task file once.
+  const parsed = (await Promise.all(
+    files.filter((f) => f.endsWith('.md')).map((f) => parseTask(path.join(tasksDir, f))),
+  )).filter(Boolean);
+  const byId = new Map(parsed.map((t) => [t.id, t]));
+  const ready = parsed
+    .filter((t) => t.status === 'ready')
+    .sort((a, b) => priorityValue(a.priority) - priorityValue(b.priority));
 
-  tasks.sort((a, b) => priorityValue(a.priority) - priorityValue(b.priority));
-
-  const allTasks = new Map();
-  for (const f of files) {
-    if (!f.endsWith('.md')) continue;
-    const t = await parseTaskFile(path.join(tasksDir, f));
-    if (t) allTasks.set(t.id, t);
-  }
-
-  for (const task of tasks) {
-    const depsSatisfied = task.depends_on.every((depId) => {
-      const dep = allTasks.get(depId);
-      return dep && dep.status === 'completed';
-    });
+  for (const task of ready) {
+    const depsSatisfied = task.depends_on.every((depId) => byId.get(depId)?.status === 'completed');
     if (depsSatisfied) {
-      const result = await runDispatch({
-        ...opts,
-        prompt: `Execute the following task:\n\nTask ID: ${task.id}\nTitle: ${task.title}\n\n${task.path}`,
-        role: 'coder',
-        task_path: task.path,
-        touches_paths: task.touches_paths.join(','),
-      });
+      const result = await runDispatch(taskDispatchOpts(opts, task));
       console.log(JSON.stringify(result));
+      if (result.exitCode) process.exit(result.exitCode);
       return;
     }
   }
@@ -1088,8 +551,6 @@ async function cmdNext(opts) {
 // ------------------------------------------------------------------
 
 async function cmdDoctor() {
-  const os = await import('node:os');
-  const { execFile } = await import('node:child_process');
   const kimiHome = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
 
   const report = { checks: {} };
@@ -1112,22 +573,42 @@ async function cmdDoctor() {
 
   // 2. `kimi doctor` config validation (only with a supported binary)
   if (cli.ok) {
-    report.checks.config = await new Promise((resolve) => {
-      execFile(cli.bin, ['doctor'], { timeout: 30000 }, (err, stdout, stderr) => {
-        resolve({ ok: !err, output: String(stdout + stderr).trim() });
-      });
-    });
+    const r = await run(cli.bin, ['doctor'], { timeout: 30000 });
+    report.checks.config = { ok: r.code === 0, output: (r.stdout + r.stderr).trim() };
   }
 
-  // 3. Auth state — credentials dir non-empty (no model call, no quota spent)
+  // 3. Auth — either an OAuth login (`kimi login` → credentials dir) or a
+  // provider configured with its own API key (`kimi provider`). No model
+  // call, no quota spent — and never the JSON provider dump, which contains
+  // API keys: only the plain listing (names, types, model counts) is read.
   const credDir = path.join(kimiHome, 'credentials');
+  let credentials = [];
   try {
-    const entries = await readdir(credDir);
-    report.checks.auth = { ok: entries.length > 0, path: credDir, providers: entries };
-    if (entries.length === 0) report.checks.auth.hint = 'Run: kimi login';
-  } catch {
-    report.checks.auth = { ok: false, path: credDir, hint: 'Run: kimi login' };
+    credentials = await readdir(credDir);
+  } catch { /* no OAuth login */ }
+  const providers = [];
+  let defaultModel = null;
+  if (cli.ok) {
+    const r = await run(cli.bin, ['provider', 'list'], { timeout: 15000 });
+    if (r.code === 0) {
+      for (const line of r.stdout.split('\n')) {
+        const p = line.match(/^\s*(\S+)\s+type=(\S+)\s+models=(\d+)/);
+        if (p) providers.push({ name: p[1], type: p[2], models: Number(p[3]) });
+        const d = line.match(/^\s*Default model:\s*(\S+)/i);
+        if (d) defaultModel = d[1];
+      }
+    }
   }
+  const viaProvider = providers.some((p) => p.models > 0);
+  report.checks.auth = {
+    ok: credentials.length > 0 || viaProvider,
+    via: credentials.length > 0 ? 'oauth' : viaProvider ? 'provider' : null,
+    path: credDir,
+    credentials,
+    providers: providers.map((p) => p.name),
+    ...(defaultModel ? { default_model: defaultModel } : {}),
+  };
+  if (!report.checks.auth.ok) report.checks.auth.hint = 'Run: kimi login (or configure a provider with an API key: kimi provider)';
 
   // 4. Configured MCP servers
   try {
@@ -1160,11 +641,11 @@ async function cmdDoctor() {
 // ------------------------------------------------------------------
 
 async function cmdReviewGate(opts) {
-  if (opts.enable) {
+  if (flag(opts, 'enable')) {
     console.log(JSON.stringify(await enableReviewGate()));
     return;
   }
-  if (opts.disable) {
+  if (flag(opts, 'disable')) {
     console.log(JSON.stringify(await disableReviewGate()));
     return;
   }
@@ -1176,15 +657,8 @@ async function cmdReviewGate(opts) {
 // ------------------------------------------------------------------
 
 async function cmdExportDebug(opts) {
-  let sessionId = opts.session_id;
-  if (!sessionId) {
-    const repoPath = await findRepoRoot();
-    sessionId = await readRepoSession(repoPath) || (await getLatestSessionForRepo(repoPath))?.session_id;
-    if (!sessionId) {
-      console.log(JSON.stringify({ ok: false, error: 'No session found' }));
-      process.exit(1);
-    }
-  }
+  const sessionId = await resolveSessionId(opts, null);
+  if (!sessionId) fail({ ok: false, error: 'No session found' });
 
   let meta = null;
   try {
@@ -1192,16 +666,11 @@ async function cmdExportDebug(opts) {
   } catch { /* missing meta — degraded path still bundles the session dir */ }
 
   const out = opts.output || `kimi-debug-${sessionId.slice(0, 8)}-${Date.now()}.zip`;
-  const { execFile } = await import('node:child_process');
 
   // Preferred: native `kimi export` on the real Kimi session (full wire data).
   if (meta?.kimi_session_id) {
-    const r = await new Promise((resolve) => {
-      execFile('kimi', ['export', meta.kimi_session_id, '-o', out, '-y'], { timeout: 120000 }, (err, stdout, stderr) => {
-        resolve({ ok: !err, output: String(stdout + stderr).trim() });
-      });
-    });
-    if (r.ok) {
+    const r = await run(kimiBin(), ['export', meta.kimi_session_id, '-o', out, '-y'], { timeout: 120000 });
+    if (r.code === 0) {
       console.log(JSON.stringify({ ok: true, bundle: path.resolve(out), via: 'kimi export', kimi_session_id: meta.kimi_session_id }));
       return;
     }
@@ -1209,15 +678,8 @@ async function cmdExportDebug(opts) {
 
   // Degraded: tar the broker session dir (meta, output.jsonl, logs, diffs).
   const tarOut = out.replace(/\.zip$/, '') + '.tar.gz';
-  const r = await new Promise((resolve) => {
-    execFile('tar', ['-czf', tarOut, '-C', getSessionsDir(), sessionId], { timeout: 60000 }, (err) => {
-      resolve({ ok: !err });
-    });
-  });
-  if (!r.ok) {
-    console.log(JSON.stringify({ ok: false, error: 'export failed (no kimi session id and tar fallback failed)' }));
-    process.exit(1);
-  }
+  const r = await run('tar', ['-czf', tarOut, '-C', getSessionsDir(), sessionId], { timeout: 60000 });
+  if (r.code !== 0) fail({ ok: false, error: 'export failed (no kimi session id and tar fallback failed)' });
   console.log(JSON.stringify({ ok: true, bundle: path.resolve(tarOut), via: 'broker-bundle' }));
 }
 
@@ -1226,9 +688,13 @@ async function cmdExportDebug(opts) {
 // ------------------------------------------------------------------
 
 async function cmdPrune(opts) {
-  const olderThanMs = parseAge(opts.older_than || '30d');
-  const execute = opts.yes === true || opts.yes === 'true';
-  const report = await pruneSessions({ olderThanMs, execute });
+  let olderThanMs;
+  try {
+    olderThanMs = parseAge(opts.older_than || '30d');
+  } catch (e) {
+    fail(e.message);
+  }
+  const report = await pruneSessions({ olderThanMs, execute: flag(opts, 'yes') });
   if (report.dry_run && report.candidates.length > 0) {
     report.hint = 'dry-run only — re-run with --yes to delete';
   }

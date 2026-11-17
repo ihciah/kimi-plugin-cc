@@ -87,6 +87,25 @@ test('doctor fails when not authenticated (without spending quota)', async (t) =
   assert.equal(report.checks.roles.ok, true);
 });
 
+test('doctor accepts a custom provider with an API key instead of an OAuth login', async (t) => {
+  const { shim } = setupEnv(t); // no credentials dir
+  fs.writeFileSync(shim, '#!/usr/bin/env bash\n' +
+    'if [ "$1" = "--version" ]; then echo "2.5.3"; exit 0; fi\n' +
+    'if [ "$1" = "--help" ]; then echo "  -S, --session [id]"; echo "  --output-format <format>  (choices: text, stream-json)"; exit 0; fi\n' +
+    'if [ "$1" = "provider" ]; then echo "acme  type=openai  models=1  source=inline"; echo; echo "Default model: acme/k3"; exit 0; fi\n' +
+    'exit 0\n');
+  resetCliDetectionCache();
+
+  const { report, exitCode } = await runDoctor();
+  assert.equal(report.checks.auth.ok, true);
+  assert.equal(report.checks.auth.via, 'provider');
+  assert.deepEqual(report.checks.auth.providers, ['acme']);
+  assert.equal(report.checks.auth.default_model, 'acme/k3');
+  assert.equal(report.ok, true);
+  assert.equal(exitCode, 0);
+  assert.doesNotMatch(JSON.stringify(report), /apiKey|api_key/i, 'doctor never reports secrets');
+});
+
 test('doctor warns when the CLI is below the feature floor', async (t) => {
   const binDir = makeTempDir();
   const home = makeTempDir();

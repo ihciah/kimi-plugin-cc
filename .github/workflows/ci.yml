@@ -11,13 +11,16 @@ permissions:
 
 jobs:
   test:
-    name: Test (Node ${{ matrix.node-version }})
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    name: Test (${{ matrix.os }}, Node ${{ matrix.node-version }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
 
     strategy:
       fail-fast: false
       matrix:
+        # Process groups, `ps`-based liveness and signal handling differ
+        # between Linux and macOS — test on both.
+        os: [ubuntu-latest, macos-latest]
         node-version: [20, 22]
 
     steps:
@@ -30,14 +33,27 @@ jobs:
           node-version: ${{ matrix.node-version }}
           cache: npm
 
+      - name: Configure git identity for test commits
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
+          git config --global init.defaultBranch main
+
       - name: Install dependencies
         run: npm ci
+
+      - name: Run linter
+        run: npm run lint
 
       - name: Run unit tests
         run: npm test
 
-      - name: Run linter
-        run: npm run lint
+      # End-to-end broker pipeline against a scripted kimi binary
+      # (no account / network needed).
+      - name: Run smoke test (fake kimi)
+        run: npm run smoke
+        env:
+          KIMI_SMOKE_FAKE: '1'
 
   release-dry:
     name: Release dry-run
@@ -53,6 +69,11 @@ jobs:
         with:
           node-version: 22
           cache: npm
+
+      - name: Configure git identity for test commits
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@example.invalid"
 
       - name: Install dependencies
         run: npm ci

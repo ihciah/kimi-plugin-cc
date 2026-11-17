@@ -60,6 +60,7 @@ test('startBackground writes meta.json and kimi.pid file', async () => {
       prompt: 'test prompt',
       model: 'kimi-k2',
       mode: 'crank',
+      repoPath: tmp, // never resolve to (and write into) the cwd repo
       spawnFn: fakeSpawn,
     });
 

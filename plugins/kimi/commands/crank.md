@@ -44,13 +44,13 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 
 5. **Capture pre-run diff**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs diff-capture --session-id <id> --phase pre")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" diff-capture --session-id <id> --phase pre")
    ```
 
 6. **Dispatch to Kimi via broker**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs dispatch \
-     --prompt '<task_content>' \
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" dispatch \
+     --prompt-file <task-path> \
      --role coder \
      --session-id <id> \
      --mode crank \
@@ -61,16 +61,17 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
      [--effort low|medium|high|xhigh|max] \
      [--auto-commit on|off|on-clean]")
    ```
+   - `--prompt-file <task-path>` sends the spec itself as the prompt — never inline spec text into `--prompt '...'` (quotes break the shell; big specs exceed the argv limit).
    - Always pass `--task-path` and `--touches-paths` — omitting them silently disables the origin-divergence check, the preflight buggy-evals gate, context injection, research/patterns/deep-research injection, and `--plan-review`.
 
 7. **Capture post-run diff** (foreground only)
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs diff-capture --session-id <id> --phase post")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" diff-capture --session-id <id> --phase post")
    ```
 
 8. **Checkpoint recovery**
-   - If a session is cancelled, in-progress work is checkpointed to `.kimi/state/checkpoints/`.
-   - Restore with `broker.mjs checkpoint --session-id <id> --restore`.
+   - If a session is cancelled, its uncommitted work stays in the working tree and a patch is saved to `.kimi/state/checkpoints/<id>.patch` (new files included).
+   - `dispatch --resume` re-applies it when needed (a patch that is already applied counts as restored); manual restore: `node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" checkpoint --session-id <id> --restore`.
 
 9. **Surface results**
    - Foreground: final message + diff delta + session ID.
@@ -101,4 +102,4 @@ The broker returns one of these on `dispatch`:
 6  timeout               (wall-clock or idle-output watchdog killed a hung crank)
 ```
 
-**Exit code 6 means the crank timed out.** It hit either the wall-clock cap (`KIMI_DISPATCH_TIMEOUT_MS`, default 30m) or the idle-output watchdog (`KIMI_IDLE_TIMEOUT_MS`, default 5m). A timeout is terminal — it is not retried. The session is marked `status: failed`, `reason: timeout`, and the work is left **uncommitted** so you can inspect the partial diff or resume with `/kimi:crank --resume`.
+**Exit code 6 means the crank timed out.** It hit either the wall-clock cap (`KIMI_DISPATCH_TIMEOUT_MS`, default 40m) or the idle-output watchdog (`KIMI_IDLE_TIMEOUT_MS`, default 5m). A timeout is terminal — it is not retried. The session is marked `status: failed`, `reason: timeout`, and the work is left **uncommitted** so you can inspect the partial diff or resume with `/kimi:crank --resume`.

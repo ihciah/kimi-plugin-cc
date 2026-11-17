@@ -21,7 +21,7 @@ allowed-tools: [Bash, Read]
 During long sessions, stream live progress events:
 
 ```
-node plugins/kimi/scripts/broker.mjs watch --session-id <id>
+node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" watch --session-id <id>
 ```
 
 Events emitted:

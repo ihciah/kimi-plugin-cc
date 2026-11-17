@@ -13,7 +13,7 @@ Thank you for your interest in contributing! This document covers how to set up 
 ### Clone and Install
 
 ```bash
-git clone https://github.com/luanmorenommaciel/kimi-plugin-cc.git
+git clone https://github.com/ihciah/kimi-plugin-cc.git
 cd kimi-plugin-cc
 npm install
 ```
@@ -98,7 +98,7 @@ claude --plugin-dir /path/to/kimi-plugin-cc/plugins/kimi
 
 ## Adding a New Command
 
-1. Create a new file in `plugins/kimi/commands/kimi:<name>.md`
+1. Create a new file in `plugins/kimi/commands/<name>.md` (Claude Code exposes it as `/kimi:<name>` — do not put `kimi:` in the file name)
 2. Add front matter with `name`, `description`, `argument-hint`, and `allowed-tools`
 3. Document the command in `README.md`
 4. Add handling in `plugins/kimi/scripts/broker.mjs`

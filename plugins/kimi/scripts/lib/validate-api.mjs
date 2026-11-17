@@ -1,4 +1,5 @@
 import { warn } from './warn.mjs';
+import { timedFetch } from './http.mjs';
 
 /**
  * Extract potential new API references from a diff.
@@ -46,7 +47,7 @@ export async function validateApiReferences(refs) {
   const concerns = [];
   for (const ref of refs) {
     try {
-      const res = await fetch('https://api.tavily.com/search', {
+      const res = await timedFetch('https://api.tavily.com/search', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

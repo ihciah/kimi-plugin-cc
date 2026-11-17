@@ -2,10 +2,17 @@
   "name": "crank",
   "version": "0.4.0",
   "description": "Crank-loop workflows for Kimi Code — adversarial review, read-only exploration, implementation planning, and task-spec execution",
-  "keywords": ["review", "adversarial", "explore", "plan", "crank", "workflow"],
-  "author": "Luan Moreno Medeiros Maciel",
+  "keywords": [
+    "review",
+    "adversarial",
+    "explore",
+    "plan",
+    "crank",
+    "workflow"
+  ],
+  "author": "ihciah",
   "license": "MIT",
-  "homepage": "https://github.com/luanmorenommaciel/kimi-plugin-cc",
+  "homepage": "https://github.com/ihciah/kimi-plugin-cc",
   "skills": "./plugins/kimi-code/skills/",
   "commands": "./plugins/kimi-code/commands/",
   "interface": {

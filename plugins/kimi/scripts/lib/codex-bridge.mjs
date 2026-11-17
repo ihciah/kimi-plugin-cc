@@ -1,19 +1,67 @@
-import { execFile, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
+import { signalGroup } from './kill.mjs';
+import { timeoutMs } from './timeouts.mjs';
 import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 
 const VERDICTS = ['APPROVE', 'APPROVE_COMMIT', 'CONCERN', 'DIFFERENT_APPROACH', 'REVISE', 'REJECT'];
 
+/**
+ * The Codex command as argv. CODEX_CMD may carry leading arguments
+ * ("npx codex") — it is split on whitespace and executed WITHOUT a shell.
+ *
+ * @returns {string[]}
+ */
 function detectCodexCmd() {
-  if (process.env.CODEX_CMD) return process.env.CODEX_CMD;
+  if (process.env.CODEX_CMD) return process.env.CODEX_CMD.trim().split(/\s+/);
   // Probe common Codex CLI entrypoints in order; fall back to 'codex' and let
   // codexReview degrade to SKIP when it is not actually installed.
   const candidates = ['codex', 'codex-cli'];
   for (const c of candidates) {
     const r = spawnSync('which', [c], { stdio: 'ignore' });
-    if (r.status === 0) return c;
+    if (r.status === 0) return [c];
   }
-  return candidates[0];
+  return [candidates[0]];
+}
+
+/**
+ * Run Codex without a shell: the prompt (a task spec or a diff — untrusted
+ * text) is passed as a plain argv entry, so `$(...)`, backticks and `;` in it
+ * are never interpreted. The child leads its own process group; on timeout
+ * the whole group is killed (SIGTERM, then SIGKILL after 2s).
+ *
+ * @returns {Promise<string>} stdout (or stderr when stdout is empty)
+ */
+function runCodex(argv, ms) {
+  return new Promise((resolve, reject) => {
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    let child;
+    try {
+      child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
+    } catch (e) {
+      reject(e);
+      return;
+    }
+    const timer = setTimeout(() => {
+      timedOut = true;
+      signalGroup(child.pid, 'SIGTERM');
+      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 2000).unref();
+    }, ms);
+    child.stdout.on('data', (d) => { stdout += d; });
+    child.stderr.on('data', (d) => { stderr += d; });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      reject(e);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut && !stdout) reject(new Error(`timed out after ${ms}ms (KIMI_CODEX_TIMEOUT_MS)`));
+      else if (code !== 0 && !stdout) reject(new Error(stderr.trim() || `exit ${code}`));
+      else resolve(stdout || stderr || '');
+    });
+  });
 }
 
 /**
@@ -25,20 +73,11 @@ function detectCodexCmd() {
  * @returns {Promise<{verdict: string, reason: string, raw: string}>}
  */
 export async function codexReview(prompt, opts = {}) {
-  const cmd = detectCodexCmd();
-  const args = ['--print', '--yolo', '-p', prompt];
+  const argv = [...detectCodexCmd(), '--print', '--yolo', '-p', prompt];
 
   let raw = '';
   try {
-    raw = await new Promise((resolve, reject) => {
-      execFile(cmd, args, { timeout: 300000, shell: true }, (err, stdout, stderr) => {
-        if (err && !stdout) {
-          reject(new Error(stderr || err.message));
-        } else {
-          resolve(stdout || stderr || '');
-        }
-      });
-    });
+    raw = await runCodex(argv, timeoutMs('KIMI_CODEX_TIMEOUT_MS'));
   } catch (e) {
     return {
       verdict: 'SKIP',

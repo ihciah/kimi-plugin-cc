@@ -1,4 +1,5 @@
 import { warn } from './warn.mjs';
+import { timedFetchImpl } from './http.mjs';
 
 /**
  * Context7 HTTP client — versioned, LLM-optimized library documentation.
@@ -19,7 +20,7 @@ const API_BASE = 'https://context7.com/api/v1';
  * @returns {Promise<null|{title: string, url: string, content: string}>}
  */
 export async function context7Docs(packageName, opts = {}) {
-  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const fetchImpl = timedFetchImpl(opts.fetchImpl || ((u, i) => globalThis.fetch(u, i)));
   const headers = { 'Accept': 'application/json, text/plain' };
   if (process.env.CONTEXT7_API_KEY) {
     headers.Authorization = `Bearer ${process.env.CONTEXT7_API_KEY}`;

@@ -24,11 +24,14 @@ allowed-tools: [Bash, Read, Task]
 2. **Dispatch to Kimi**
    - Use `--role coder` with `--mode plan` — the prompt instructs planning only, no file changes.
    - Prompt includes feature description + gathered context.
+   - Pass the prompt on stdin via a quoted heredoc (no shell-quoting issues, no argv size limit):
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs dispatch \
-     --prompt 'Create an implementation plan for: <feature>. Context: ...' \
-     --role coder \
-     --mode plan")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" dispatch --prompt-file - --role coder --mode plan <<'KIMI_PROMPT'
+   Create an implementation plan for: <feature>
+
+   ## Context
+   <gathered context>
+   KIMI_PROMPT")
    ```
 
 3. **Render plan**

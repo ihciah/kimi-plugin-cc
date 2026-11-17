@@ -1,34 +1,44 @@
-import { writeFile, mkdir, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { findRepoRoot, ensureKimiExcluded } from './workspace.mjs';
+
+// cwd → repo root, so warnings raised without an explicit repoPath from a
+// subdirectory still land in <repo>/.kimi/state, not <subdir>/.kimi/state.
+const rootCache = new Map();
+
+async function defaultRepoPath() {
+  const cwd = process.cwd();
+  if (!rootCache.has(cwd)) rootCache.set(cwd, await findRepoRoot(cwd));
+  return rootCache.get(cwd);
+}
 
 /**
  * Append a warning line to <repoPath>/.kimi/state/warnings.jsonl.
+ *
+ * Never throws: warn() is called from catch blocks, so a failure here
+ * (read-only repo, missing dir) degrades to stderr instead of masking the
+ * original error.
  *
  * @param {string} module
  * @param {Error|string} error
  * @param {string} [severity='warning']
  * @param {string} [repoPath] - repo whose .kimi/state receives the warning.
  *   Callers that know the session's repo (close handler, reconciliation)
- *   MUST pass it: the broker may be launched from any cwd (including a
- *   detached supervisor), and warnings must land with the session's repo.
+ *   SHOULD pass it; otherwise the repo containing cwd is used.
  */
-export async function warn(module, error, severity = 'warning', repoPath = process.cwd()) {
-  const warnDir = path.join(repoPath, '.kimi', 'state');
-  await mkdir(warnDir, { recursive: true });
-
-  const line = JSON.stringify({
-    timestamp: new Date().toISOString(),
-    module,
-    error: error?.message || String(error),
-    severity,
-  }) + '\n';
-
-  const warnFile = path.join(warnDir, 'warnings.jsonl');
+export async function warn(module, error, severity = 'warning', repoPath) {
+  const message = error?.message || String(error);
   try {
-    await writeFile(warnFile, line, { flag: 'a' });
+    const root = repoPath || await defaultRepoPath();
+    const warnDir = path.join(root, '.kimi', 'state');
+    await mkdir(warnDir, { recursive: true });
+    await ensureKimiExcluded(root);
+    const line = JSON.stringify({ timestamp: new Date().toISOString(), module, error: message, severity }) + '\n';
+    await appendFile(path.join(warnDir, 'warnings.jsonl'), line);
   } catch {
-    // last resort: stderr
-    process.stderr.write(`[${module}] ${severity}: ${error?.message || String(error)}\n`);
+    try {
+      process.stderr.write(`[${module}] ${severity}: ${message}\n`);
+    } catch { /* nothing left to do */ }
   }
 }
 

@@ -34,7 +34,7 @@ Broker-level dispatch exit codes (2 origin-diverged, 3 buggy-evals, 4 review-pau
 
 ## Roles (replaces agent files)
 
-Roles are Markdown system prompts under `plugins/kimi/roles/`, composed into the head of the `-p` prompt by the broker:
+Roles are Markdown system prompts under `${CLAUDE_PLUGIN_ROOT}/roles/`, composed into the head of the `-p` prompt by the broker:
 
 - `coder` — general software engineering (read/write/shell)
 - `explore` — read-only codebase exploration (prompt-level constraint; 0.x cannot exclude tools headlessly)

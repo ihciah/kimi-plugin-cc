@@ -5,6 +5,7 @@
  */
 
 const SEVERITIES = ['info', 'warning', 'critical'];
+export const VERIFICATION_STATUSES = ['fixed', 'not_fixed', 'rebuttal_accepted', 'rebuttal_rejected'];
 
 /**
  * Extract the first JSON object from an assistant message (raw, fenced, or
@@ -74,8 +75,33 @@ export function validateReviewOutput(text, mode = 'review') {
         if (typeof f.line !== 'number') {
           errors.push(`findings[${i}].line must be a number`);
         }
+        // Adversarial review contract: every real bug comes with its trigger.
+        if ((f.severity === 'critical' || f.severity === 'warning') && (typeof f.scenario !== 'string' || !f.scenario.trim())) {
+          errors.push(`findings[${i}].scenario is required for ${f.severity} findings (concrete input/state → wrong outcome)`);
+        }
+      }
+      if (f.id !== undefined && typeof f.id !== 'string') {
+        errors.push(`findings[${i}].id must be a string`);
       }
     });
+  }
+
+  // Follow-up rounds (review-loop): verdicts on the previous rounds' items.
+  if (json.verification !== undefined) {
+    if (!Array.isArray(json.verification)) {
+      errors.push('"verification" must be an array');
+    } else {
+      json.verification.forEach((v, i) => {
+        if (!v || typeof v !== 'object') {
+          errors.push(`verification[${i}] must be an object`);
+          return;
+        }
+        if (typeof v.id !== 'string' || !v.id) errors.push(`verification[${i}].id is required`);
+        if (!VERIFICATION_STATUSES.includes(v.status)) {
+          errors.push(`verification[${i}].status must be one of ${VERIFICATION_STATUSES.join('|')}`);
+        }
+      });
+    }
   }
 
   return { ok: errors.length === 0, errors, json };

@@ -6,9 +6,40 @@ BROKER="node ${PLUGIN_DIR}/plugins/kimi/scripts/broker.mjs"
 FIXTURE="${PLUGIN_DIR}/tests/fixtures/test-fixture.md"
 TMP_WORKDIR="$(mktemp -d)"
 
+# Isolated plugin state — never touch the real ~/.kimi-plugin-cc.
+export KIMI_PLUGIN_DATA="${KIMI_PLUGIN_DATA:-$(mktemp -d)}"
+SESSIONS_DIR="${KIMI_PLUGIN_DATA}/sessions"
+
+# KIMI_SMOKE_FAKE=1 swaps in a scripted kimi (no account, no network) so CI
+# can run the full broker pipeline end to end.
+FAKE_BIN=""
+if [[ "${KIMI_SMOKE_FAKE:-0}" == "1" ]]; then
+  FAKE_BIN="$(mktemp -d)"
+  cat > "${FAKE_BIN}/kimi" <<'SHIM'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "--version" ]]; then echo "kimi-code 0.30.0"; exit 0; fi
+prompt=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-p" ]]; then prompt="$2"; shift; fi
+  shift
+done
+if [[ "$prompt" == *"hello-from-kimi.txt"* ]]; then
+  printf 'Hello from Kimi headless mode!' > hello-from-kimi.txt
+fi
+echo '{"role":"assistant","content":"done"}'
+echo '{"role":"meta","type":"session.resume_hint","session_id":"session_smoke"}'
+SHIM
+  chmod +x "${FAKE_BIN}/kimi"
+  export KIMI_CLI_BIN="${FAKE_BIN}/kimi"
+  export KIMI_NOTIFY_CMD=true
+  echo "Using fake kimi: ${KIMI_CLI_BIN}"
+fi
+
 # Cleanup trap
 cleanup() {
   rm -rf "$TMP_WORKDIR"
+  [[ -n "$FAKE_BIN" ]] && rm -rf "$FAKE_BIN"
+  return 0
 }
 trap cleanup EXIT
 
@@ -44,9 +75,8 @@ fi
 
 # --- Test 2: broker dispatch foreground with coder agent (write) ---
 echo "--- Test 2: coder agent (write) ---"
-TASK_CONTENT="$(cat "$FIXTURE")"
 RESULT2="$($BROKER dispatch \
-  --prompt "$TASK_CONTENT" \
+  --prompt-file "$FIXTURE" \
   --role coder \
   --mode crank 2>&1)" || true
 
@@ -82,7 +112,7 @@ echo "--- Test 3: diff capture ---"
 DC_SID="diff-test-$$"
 $BROKER diff-capture --session-id "$DC_SID" --phase pre
 $BROKER diff-capture --session-id "$DC_SID" --phase post
-if [[ -f "${HOME}/.kimi-plugin-cc/sessions/${DC_SID}/pre.diff" && -f "${HOME}/.kimi-plugin-cc/sessions/${DC_SID}/post.diff" ]]; then
+if [[ -f "${SESSIONS_DIR}/${DC_SID}/pre.diff" && -f "${SESSIONS_DIR}/${DC_SID}/post.diff" ]]; then
   echo "Diff capture OK"
 else
   echo "FAIL: diff files missing"
@@ -90,7 +120,18 @@ else
 fi
 
 # Cleanup diff session
-rm -rf "${HOME}/.kimi-plugin-cc/sessions/${DC_SID}"
+rm -rf "${SESSIONS_DIR}/${DC_SID}"
+
+# --- Test 3b: prompt on stdin ---
+echo "--- Test 3b: --prompt-file - (stdin) ---"
+RESULT3="$(printf "it's a prompt with 'quotes' and --dashes" | $BROKER dispatch --prompt-file - --role explore --mode explore 2>&1)" || true
+EXIT_CODE3="$(echo "$RESULT3" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("exitCode",""))' 2>/dev/null || true)"
+if [[ "$EXIT_CODE3" != "0" ]]; then
+  echo "FAIL: stdin prompt dispatch"
+  echo "$RESULT3"
+  exit 1
+fi
+echo "stdin prompt OK"
 
 # --- Test 4: status and result ---
 echo "--- Test 4: status and result ---"

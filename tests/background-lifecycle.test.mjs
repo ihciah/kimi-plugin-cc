@@ -232,7 +232,7 @@ test('spawnSupervisor returns immediately and the detached supervisor drives the
 
 test('batchWaitDefaultMs is the crank hard cap plus a 60s margin', (t) => {
   withEnv(t, 'KIMI_DISPATCH_TIMEOUT_MS', undefined);
-  assert.equal(batchWaitDefaultMs(), 30 * 60 * 1000 + 60000);
+  assert.equal(batchWaitDefaultMs(), 40 * 60 * 1000 + 60000);
 
   process.env.KIMI_DISPATCH_TIMEOUT_MS = '5000';
   assert.equal(batchWaitDefaultMs(), 65000);
@@ -247,17 +247,19 @@ test('idle watchdog treats recent kimi.log mtime as activity', async (t) => {
   const binDir = makeTempDir();
   withEnv(t, 'KIMI_PLUGIN_DATA', tmpPlugin);
   withEnv(t, 'PATH', `${binDir}:${process.env.PATH}`);
-  withEnv(t, 'KIMI_IDLE_TIMEOUT_MS', '400');
+  // 1s window: wide enough that shim start-up jitter under a loaded test
+  // run can't trip the watchdog before the shim's first write.
+  withEnv(t, 'KIMI_IDLE_TIMEOUT_MS', '1000');
   t.after(() => { cleanupTempDir(tmpPlugin); cleanupTempDir(binDir); });
 
   const sessionId = 'idle-mtime-1';
   const logFile = path.join(tmpPlugin, 'sessions', sessionId, 'kimi.log');
-  // Quiet on stdout for ~2s (4x the idle window) but touches kimi.log
+  // Quiet on stdout for ~3s (3x the idle window) but touches kimi.log
   // constantly — a stand-in for a long quiet Shell tool call.
   const shim = path.join(binDir, 'kimi');
   fs.writeFileSync(shim, `#!/usr/bin/env bash
 echo '{"role":"assistant","content":"start"}'
-end=$((SECONDS+2))
+end=$((SECONDS+3))
 while [ $SECONDS -lt $end ]; do touch "$KIMI_SHIM_TOUCH"; sleep 0.1; done
 echo '{"role":"assistant","content":"survived"}'
 exit 0

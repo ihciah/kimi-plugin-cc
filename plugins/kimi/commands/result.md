@@ -25,7 +25,7 @@ allowed-tools: [Bash]
 
 2. **Fetch output**
    ```
-   Bash("node plugins/kimi/scripts/broker.mjs result --session-id <id> [--raw]")
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" result --session-id <id> [--raw]")
    ```
 
 3. **Verbose mode**

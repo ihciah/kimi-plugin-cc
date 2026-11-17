@@ -45,7 +45,7 @@ test('startBackground spawns kimi with cwd set to the provided repoPath (worktre
     }
     assert.deepEqual(capturedArgs.slice(0, 2), ['--output-format', 'stream-json']);
     const pIdx = capturedArgs.indexOf('-p');
-    assert.ok(pIdx >= 0 && capturedArgs[pIdx + 1] === 'p', 'prompt must follow -p');
+    assert.ok(pIdx >= 0 && capturedArgs[pIdx + 1].startsWith('p\n\n<!-- kimi-plugin-cc session cwd-test-1 -->'), 'prompt (plus session marker) must follow -p');
   } finally {
     process.env.KIMI_PLUGIN_DATA = prevEnv;
     cleanupTempDir(tmpPlugin);

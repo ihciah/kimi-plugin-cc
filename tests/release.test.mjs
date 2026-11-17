@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -22,8 +23,7 @@ test('release CLI dry-run passes all checks', async () => {
 
 test('release CLI detects version mismatch', async () => {
   // This is a meta-test: verify the check logic exists by inspecting the script
-  const fs = await import('node:fs/promises');
-  const source = await fs.readFile(releasePath, 'utf-8');
+  const source = await readFile(releasePath, 'utf-8');
   assert.ok(source.includes('checkVersionConsistency'), 'has version consistency check');
   assert.ok(source.includes('plugin.json'), 'checks plugin manifest');
   assert.ok(source.includes('npm pack'), 'checks npm pack');

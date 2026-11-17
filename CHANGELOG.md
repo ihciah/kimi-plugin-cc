@@ -21,6 +21,74 @@
 - **Batch wait deadline** defaults to `KIMI_DISPATCH_TIMEOUT_MS` + 60s; the idle watchdog also treats recent session-file mtime as activity and names `KIMI_IDLE_TIMEOUT_MS`/`KIMI_DISPATCH_TIMEOUT_MS` in its timeout `hint`.
 - **`report --tag`** no longer applies the default 24h window.
 
+### Kimi Code 2.x compatibility (verified against a live Kimi Code 2.5.3)
+
+- **CLI detection** no longer assumes Kimi Code is `0.x`: non-0.x versions are classified by the `--help` surface (`--output-format … stream-json` + `--session`, no legacy `--print`/`--work-dir`). Previously every dispatch on Kimi Code 2.x was rejected as "legacy".
+- **The coder role no longer commits.** It told Kimi to "stage and commit", so Kimi ran `git commit` itself — bypassing `--auto-commit` and the user-WIP protection. The plugin now owns every commit; Kimi is told to leave git state alone.
+- **Kimi session id is captured while a crank runs** (prompt marker + `kimi session list --json`), so cancelled, timed-out or killed cranks are resumable with `--resume`; Kimi Code only prints the id at the end of a run.
+- **2.x tool names** (`Read`/`Grep`/`Glob`/`Write`/`Edit`/`Bash`) are recognized by telemetry and `watch`; test runs (`pytest`, `npm test`, `go test`, `tests/…`, …) count as verification; read-only shell commands no longer count as writes.
+- **`doctor` auth** accepts a provider configured with its own API key (`kimi provider list`), not only an OAuth login — without ever reading or printing keys.
+- **Read-only role defaults to `--auto-commit off`**, so a model that breaks the read-only contract never gets its writes committed.
+- **Readable commit messages:** `kimi: <task title or first prompt line>` (or `<tag>: …`), with the plugin and Kimi session ids and task path in the body.
+- **Slash commands were double-prefixed** (`/kimi:kimi:review`): command files are now `review.md`, `crank.md`, … so they register as `/kimi:review`, `/kimi:crank`, ….
+- Remote git (`fetch`, `ls-remote`) runs in its own process group; a timeout now kills ssh/upload-pack helpers too (Node's `execFile` silently ignores `detached`).
+
+### Review
+
+- **`/kimi:review` is now an adversarial bug hunt.** Kimi assumes the change has defects, reads surrounding code, tries to break each changed path, and reports only what it can prove: `critical`/`warning` findings must include a concrete `scenario` (enforced by the validator, with the usual one correction retry). Style nits and speculation are out; an empty findings list is a valid answer. Review and challenge now default to `high` thinking effort (was `low`).
+- **New `/kimi:review-loop`**: Kimi reviews → Claude fixes or rebuts each finding at/above `--threshold` → Kimi verifies every item (`fixed` / `not_fixed` / `rebuttal_accepted` / `rebuttal_rejected`) and hunts regressions, continuing the same Kimi session → repeat until clean or `--max-rounds` (default 3). Persistent disagreements are escalated instead of looping; fixes from the last round are reported as unverified.
+- **`dispatch --continue-session <id>`** continues the Kimi session of a previous broker session in the same repo (falls back to a fresh session with a warning).
+- Review output schema: optional `id`, `scenario`, and a `verification` array for follow-up rounds.
+- The explore role no longer prescribes a `file`/`line` output format that contradicted the challenge contract (`topic`); the task prompt's format always wins.
+
+### Independent upstream
+
+- The project is now maintained at **github.com/ihciah/kimi-plugin-cc**. Marketplace renamed to `ihciah-kimi`: install with `/plugin marketplace add ihciah/kimi-plugin-cc` and `/plugin install kimi@ihciah-kimi`. Manifests, package metadata and docs point at the new repo; the original MIT copyright notices are retained in `LICENSE`/`NOTICE`.
+
+### Timeouts
+
+- **Every external wait is bounded.** Third-party HTTP requests (Tavily, Exa, Firecrawl, Context7) use `AbortSignal.timeout` (`KIMI_HTTP_TIMEOUT_MS`, 60s); `git fetch` / `ls-remote` are time-limited and non-interactive (`KIMI_GIT_FETCH_TIMEOUT_MS`, 30s, `GIT_TERMINAL_PROMPT=0`); Codex reviews use `KIMI_CODEX_TIMEOUT_MS` (5 min) and kill the whole process group.
+- **New defaults:** `KIMI_DISPATCH_TIMEOUT_MS` 40 min (was 30), `KIMI_REVIEW_GATE_TIMEOUT_MS` 15 min (was 150s; the Stop hook limit is now 960s), `KIMI_DEEP_RESEARCH_TIMEOUT_MS` 20 min (was 4).
+- All defaults live in `lib/timeouts.mjs`; empty/non-numeric/non-positive env values fall back to the default instead of becoming `NaN` (which fired timers immediately).
+- **Security:** `codexReview` no longer runs through a shell — previously the prompt (a task spec or diff) was concatenated unescaped into a `/bin/sh` command line, so `$(...)` or backticks in a diff would execute. `CODEX_CMD` is now split on whitespace and exec'd directly.
+
+### Review sweep (24 items)
+
+**Correctness**
+
+- **Auto-commit attributes only Kimi's work.** The user's pre-existing changes (`meta.pre_dirty_paths`, snapshotted at dispatch) are never committed, and neither is anything they had staged: commits are built in a temporary index seeded from HEAD. New untracked files, renames and deletions made by Kimi are now committed. Timed-out cranks are never committed under any policy.
+- **Origin divergence direction fixed.** Exit 2 now means *origin* moved on `touches_paths`; local unpushed commits no longer block dispatch, and real upstream changes are no longer missed.
+- **Divergence check works on `feature/x` branches** (flat, hashed cache file name; a failed cache write no longer discards the resolved origin sha).
+- **`watch` no longer hangs on non-ASCII output** — incremental byte-offset reads with a UTF-8 decoder (also no longer re-reads the whole transcript every second).
+- **`KIMI_CLI_BIN` is honored everywhere** (foreground, background, export-debug, review gate), not just by `doctor`.
+- **Slash commands work outside the plugin repo** — every command/agent invokes `node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs"`.
+- **Checkpoints:** patches include new files and binaries; `--resume` treats an already-applied checkpoint as restored instead of failing with exit 5; one corrupt record no longer hides the rest.
+
+**Pipeline**
+
+- **Background = foreground.** The detached supervisor now runs the same `runCrank` pipeline (new `lib/dispatch.mjs`): exit-75 retry, review schema validation, API validation, `--diff-review`, external-doc monitoring, stderr diagnostics. Timeout metadata is unified: `reason: timeout|max-cost` plus `timeout_kind: idle|wall-clock|max-cost`. Supervisor output goes to `supervisor.log`, never into the transcript.
+- **Batch safety.** Tasks without `touches_paths` run alone in their wave; `--max-parallel` is enforced per wave; git index writes are serialized by a repo lock; `--session-id` is rejected for `batch`/`next`; one failed dispatch no longer abandons sibling sessions.
+- **Schema-validation retry honors `--max-cost`** and its timeout is detected; the retry appends to the transcript.
+- **Large prompts:** `dispatch --prompt-file <path|->` (stdin); prompts over `KIMI_PROMPT_ARG_MAX_BYTES` (100KB) are passed via `<session>/prompt.md` to avoid `E2BIG`. Review/challenge/explore/plan/crank commands pipe prompts instead of inlining diffs into `--prompt '...'`.
+
+**Security / ops**
+
+- **`.env` allowlist:** a repo's `.env` can only set API keys and numeric/enum tuning vars — never `KIMI_NOTIFY_CMD`, `CODEX_CMD`, `KIMI_CLI_BIN`, `NODE_OPTIONS`, `GIT_*`, etc.
+- **Review gate toggle is runtime state** (`~/.kimi-plugin-cc/review-gate.json`): no `/reload-plugins`, survives plugin updates; `hooks.json` is static and quotes `${CLAUDE_PLUGIN_ROOT}`.
+- **`.kimi/` is added to `.git/info/exclude`** automatically and always filtered from commits.
+
+**Performance / quality**
+
+- `listSessions` probes liveness (`ps`) only for running/pending sessions and loads metas concurrently; `getLatestSessionForRepo` no longer reconciles every session.
+- Task spec read once per dispatch; docs/research/patterns/deep-research/crawl run concurrently; plan review runs before enrichment; one transcript pass for final message + session id; `next` parses each task once.
+- `cancel` polls for exit (≤2s grace) instead of a fixed 1s sleep.
+- Shared helpers (`paths.mjs`, `exec.mjs`, `flags.mjs`) replace 4× duplicated plugin-root / git-exec / boolean-flag code; `os.homedir()` instead of `$HOME`.
+- Broker arg parsing: `--key=value`, values that start with `--`, booleans never swallow positional args.
+- `warn()` never throws and resolves the repo root when no path is given.
+- `check-update` compares semver (no false "behind" when ahead) and reports marketplace installs explicitly.
+- Lint now flags unused imports and dynamic builtin imports; CI runs on ubuntu + macOS, and runs the smoke test against a scripted kimi (`KIMI_SMOKE_FAKE=1`).
+- CLAUDE.md rewritten to match the current architecture.
+
 ## 0.4.0
 
 > The Kimi Code migration. The plugin now targets the new Kimi Code CLI (0.x)

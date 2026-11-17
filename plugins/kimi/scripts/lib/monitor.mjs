@@ -1,6 +1,7 @@
-import { readFile, writeFile, mkdir } from 'node:fs/promises';
+import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { warn } from './warn.mjs';
+import { timedFetchImpl } from './http.mjs';
 
 /**
  * External-doc monitoring backed by Firecrawl's v2 changeTracking.
@@ -106,7 +107,7 @@ export async function checkForChanges(url, snapshotDir) {
  * modes). Returns the scrape `data` object or null on API failure.
  */
 async function scrapeWithChangeTracking(url, apiKey, fetchImpl) {
-  const doFetch = fetchImpl || globalThis.fetch;
+  const doFetch = timedFetchImpl(fetchImpl || ((u, i) => globalThis.fetch(u, i)));
   const res = await doFetch(SCRAPE_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${apiKey}` },

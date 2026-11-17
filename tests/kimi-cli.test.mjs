@@ -72,6 +72,35 @@ test('detectKimiCli classifies a 1.x binary as legacy (unsupported)', async () =
   assert.equal(d.version, '1.49.0');
 });
 
+const KIMI_CODE_HELP = `Usage: kimi [options] [command]
+  -S, --session [id]            Resume a session.
+  -p, --prompt <prompt>         Run one prompt non-interactively.
+  --output-format <format>      (choices: "text", "stream-json")
+Commands:
+  migrate [options]             Migrate data from a legacy kimi-cli installation into kimi-code.`;
+
+/** --version → version string; --help → help text. */
+function fakeCli(version, help) {
+  return (bin, args, opts, cb) => cb(null, args[0] === '--help' ? help : version, '');
+}
+
+test('detectKimiCli accepts a post-0.x Kimi Code (2.x) by its CLI surface', async () => {
+  resetCliDetectionCache();
+  const d = await detectKimiCli({ execFileImpl: fakeCli('2.5.3\n', KIMI_CODE_HELP), fresh: true });
+  assert.equal(d.ok, true);
+  assert.equal(d.generation, 'kimi-code');
+  assert.equal(d.version, '2.5.3');
+  assert.equal(d.belowFloor, false);
+});
+
+test('detectKimiCli still rejects a legacy kimi-cli whose help has --print/--work-dir', async () => {
+  resetCliDetectionCache();
+  const legacyHelp = 'Usage: kimi [OPTIONS]\n  --print  Run in print mode\n  --work-dir PATH\n  --output-format [text|stream-json]\n  --session TEXT';
+  const d = await detectKimiCli({ execFileImpl: fakeCli('kimi, version 1.49.0\n', legacyHelp), fresh: true });
+  assert.equal(d.ok, false);
+  assert.equal(d.generation, 'legacy');
+});
+
 test('compareSemver orders dotted versions', () => {
   assert.ok(compareSemver('0.20.0', '0.28.0') < 0);
   assert.ok(compareSemver('0.28.0', '0.28.0') === 0);
@@ -118,7 +147,7 @@ test('assertSupportedCli throws a migration message for legacy 1.x', async () =>
   resetCliDetectionCache();
   await assert.rejects(
     () => assertSupportedCli({ execFileImpl: fakeExec('1.44.0\n'), fresh: true }),
-    /Unsupported legacy kimi-cli 1\.44\.0.*Kimi Code 0\.x/s
+    /Unsupported legacy kimi-cli 1\.44\.0.*requires Kimi Code/s
   );
   resetCliDetectionCache();
 });
@@ -179,8 +208,15 @@ test('foreground and background dispatch use the same args (no drift)', async ()
       cwd: tmpRepo,
     });
     assert.equal(fg.exitCode, 0, `shim should exit 0, got ${fg.exitCode}`);
-    const fgArgs = fs.readFileSync(argsLog, 'utf-8').trim().split('\n');
-    assert.deepEqual(fgArgs, bgArgs, 'foreground and background must build identical argv');
+    // Each run's prompt ends with its own session marker; compare the rest.
+    const unmark = (s) => s.replace(/\n\n<!-- kimi-plugin-cc session [^>]+ -->$/, '');
+    const fgArgv = fs.readFileSync(argsLog, 'utf-8').replace(/\n$/, '');
+    const fgPrompt = unmark(fgArgv.slice(fgArgv.indexOf('\n-p\n') + 4));
+    const fgFlags = fgArgv.slice(0, fgArgv.indexOf('\n-p\n')).split('\n');
+    const bgFlags = bgArgs.slice(0, bgArgs.indexOf('-p'));
+    assert.deepEqual(fgFlags, bgFlags, 'foreground and background must build identical flags');
+    assert.equal(fgPrompt, unmark(bgArgs[bgArgs.indexOf('-p') + 1]), 'and the same prompt');
+    assert.equal(bgArgs.indexOf('-p'), bgArgs.length - 2, '-p <prompt> comes last');
   } finally {
     process.env.PATH = prevPath;
     process.env.KIMI_PLUGIN_DATA = prevEnv;
@@ -267,7 +303,8 @@ test('kimiSpawnEnv forces KIMI_MODEL_THINKING_EFFORT only when set', () => {
 });
 
 test('resolveEffort applies per-mode defaults unless explicit or off', () => {
-  assert.deepEqual(resolveEffort({ mode: 'review' }), { effort: 'low', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ mode: 'review' }), { effort: 'high', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ mode: 'challenge' }), { effort: 'high', source: 'mode-default' });
   assert.deepEqual(resolveEffort({ mode: 'crank' }), { effort: 'high', source: 'mode-default' });
   assert.deepEqual(resolveEffort({ mode: 'explore' }), { effort: 'low', source: 'mode-default' });
   // Explicit flag always wins

@@ -19,6 +19,15 @@ let cached = null;
  */
 export const MIN_KIMI_CODE_VERSION = '0.28.0';
 
+/**
+ * The kimi executable every spawn site uses — doctor's probe, foreground and
+ * background cranks, export-debug and the review gate. KIMI_CLI_BIN lets a
+ * user pin a specific install; read at call time so tests can repoint it.
+ */
+export function kimiBin() {
+  return process.env.KIMI_CLI_BIN || 'kimi';
+}
+
 /** Compare two dotted versions: negative if a < b, 0 if equal, positive if a > b. */
 export function compareSemver(a, b) {
   const pa = String(a).split('.').map(Number);
@@ -63,49 +72,73 @@ export function buildKimiArgs({ prompt, model, resumeSessionId } = {}) {
  */
 export async function detectKimiCli(opts = {}) {
   if (cached && !opts.fresh) return cached;
-  const bin = opts.bin || process.env.KIMI_CLI_BIN || 'kimi';
+  const bin = opts.bin || kimiBin();
   const execFileImpl = opts.execFileImpl || execFile;
-
-  const result = await new Promise((resolve) => {
-    execFileImpl(bin, ['--version'], { timeout: 10000 }, (err, stdout, stderr) => {
-      if (err) {
-        resolve({
-          ok: false, bin, generation: 'missing', version: '',
-          error: String(stderr || err.message || 'spawn failed').trim(),
-        });
-        return;
-      }
-      const out = String(stdout).trim();
-      const m = out.match(/(\d+)\.(\d+)\.(\d+)/);
-      if (!m) {
-        resolve({ ok: false, bin, generation: 'unknown', version: out, error: `unrecognized version output: ${out}` });
-        return;
-      }
-      const major = Number(m[1]);
-      resolve({
-        ok: major === 0,
-        bin,
-        generation: major === 0 ? 'kimi-code' : 'legacy',
-        version: m[0],
-        belowFloor: major === 0 && compareSemver(m[0], MIN_KIMI_CODE_VERSION) < 0,
-      });
+  const probe = (args) => new Promise((resolve) => {
+    execFileImpl(bin, args, { timeout: 10000 }, (err, stdout, stderr) => {
+      resolve({ err, stdout: String(stdout || ''), stderr: String(stderr || '') });
     });
   });
+
+  const result = await (async () => {
+    const v = await probe(['--version']);
+    if (v.err) {
+      return {
+        ok: false, bin, generation: 'missing', version: '',
+        error: String(v.stderr || v.err.message || 'spawn failed').trim(),
+      };
+    }
+    const out = v.stdout.trim();
+    const m = out.match(/(\d+)\.(\d+)\.(\d+)/);
+    if (!m) {
+      return { ok: false, bin, generation: 'unknown', version: out, error: `unrecognized version output: ${out}` };
+    }
+    const version = m[0];
+    const major = Number(m[1]);
+    // Kimi Code started at 0.x and has since moved on (2.x); the legacy
+    // Python kimi-cli is 1.x. The version alone is therefore not decisive
+    // off the 0.x fast path — classify by the CLI surface the broker uses.
+    let generation = 'kimi-code';
+    if (major !== 0) {
+      const h = await probe(['--help']);
+      generation = isKimiCodeHelp(`${h.stdout}\n${h.stderr}`) ? 'kimi-code' : 'legacy';
+    }
+    const ok = generation === 'kimi-code';
+    return {
+      ok,
+      bin,
+      generation,
+      version,
+      belowFloor: ok && compareSemver(version, MIN_KIMI_CODE_VERSION) < 0,
+    };
+  })();
 
   cached = result;
   return result;
 }
 
 /**
+ * True when `kimi --help` advertises the Kimi Code headless surface the
+ * broker depends on (stream-json prompt mode + native session resume) and
+ * none of the legacy-only flags.
+ */
+export function isKimiCodeHelp(help) {
+  const text = String(help || '');
+  const hasSurface = /--output-format/.test(text) && /stream-json/.test(text) && /--session\b/.test(text);
+  const legacyOnly = /--work-dir\b/.test(text) || /--print\b/.test(text);
+  return hasSurface && !legacyOnly;
+}
+
+/**
  * Like detectKimiCli, but throws a descriptive error unless the binary is a
- * supported Kimi Code 0.x install. Returns the detection result on success.
+ * supported Kimi Code install. Returns the detection result on success.
  */
 export async function assertSupportedCli(opts = {}) {
   const d = await detectKimiCli(opts);
   if (d.ok) return d;
   if (d.generation === 'legacy') {
     throw new Error(
-      `Unsupported legacy kimi-cli ${d.version} at "${d.bin}". This plugin requires Kimi Code 0.x — ` +
+      `Unsupported legacy kimi-cli ${d.version} at "${d.bin}". This plugin requires Kimi Code — ` +
       `install it (npm i -g @moonshot-ai/kimi-code or the native installer from https://www.kimi.com/code), ` +
       `or run "/upgrade" inside the legacy CLI to migrate.`
     );
@@ -156,13 +189,15 @@ export function kimiSpawnEnv(opts = {}) {
 }
 
 /**
- * Per-mode thinking-effort defaults: read-only modes think cheap, execution
- * modes think hard. An explicit --effort always wins; the off switch
+ * Per-mode thinking-effort defaults: review/challenge and execution modes
+ * think hard; exploration thinks cheap. An explicit --effort always wins; the off switch
  * (--effort-default off / KIMI_EFFORT_DEFAULTS=off) restores no-default.
  */
 export const MODE_EFFORT_DEFAULTS = {
-  review: 'low',
-  challenge: 'low',
+  // Reviews are adversarial bug hunts (scenario-backed findings), so they
+  // think hard; exploration stays cheap.
+  review: 'high',
+  challenge: 'high',
   explore: 'low',
   crank: 'high',
   plan: 'high',
