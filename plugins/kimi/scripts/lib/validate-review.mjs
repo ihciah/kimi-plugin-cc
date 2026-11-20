@@ -119,7 +119,7 @@ export function correctionNote(errors) {
 /**
  * Run the validate-then-retry-once flow for a completed dispatch result.
  * `invokeRetry(prompt)` performs the retry invocation and returns a result
- * shaped like invokeKimi's.
+ * shaped like invokeAgent's.
  *
  * @returns {Promise<{result: object, retried: boolean, validation: {ok: boolean, errors: string[]}}>}
  */
@@ -129,9 +129,9 @@ export async function validateWithRetry({ mode, result, invokeRetry }) {
     return { result, retried: false, validation: first };
   }
   const note = correctionNote(first.errors);
-  // Resume the same Kimi session when we can — the correction then has full
-  // context; otherwise resend the whole prompt with the note appended.
-  const retry = await invokeRetry(note, result.kimiSessionId || '');
+  // Resume the same agent session when we can — the correction then has
+  // full context; otherwise resend the whole prompt with the note appended.
+  const retry = await invokeRetry(note, result.agentSessionId || '');
   const second = validateReviewOutput(retry.finalMessage, mode);
   if (second.ok) {
     return { result: retry, retried: true, validation: second };

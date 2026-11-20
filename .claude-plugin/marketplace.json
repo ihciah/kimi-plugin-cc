@@ -4,7 +4,7 @@
     "name": "ihciah"
   },
   "metadata": {
-    "description": "Kimi plugin for Claude Code — code review, exploration, and task delegation with 21 broker commands and MCP integrations.",
+    "description": "Kimi and Codex plugins for Claude Code — code review, exploration, and task delegation through one shared broker.",
     "version": "0.4.0"
   },
   "plugins": [
@@ -23,6 +23,25 @@
         "exploration",
         "delegation",
         "ai-agent",
+        "background-tasks",
+        "adversarial-review"
+      ]
+    },
+    {
+      "name": "codex",
+      "description": "Use OpenAI Codex from Claude Code to review code, explore codebases, or delegate tasks (same commands as /kimi).",
+      "version": "0.4.0",
+      "author": {
+        "name": "ihciah",
+        "url": "https://github.com/ihciah"
+      },
+      "source": "./plugins/codex",
+      "keywords": [
+        "codex",
+        "openai",
+        "code-review",
+        "exploration",
+        "delegation",
         "background-tasks",
         "adversarial-review"
       ]

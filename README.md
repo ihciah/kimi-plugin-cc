@@ -1,6 +1,7 @@
-# Kimi plugin for Claude Code
+# Kimi (and Codex) plugins for Claude Code
 
 Use [Kimi](https://kimi.ai) from inside Claude Code for code reviews, codebase exploration, or to delegate tasks to Kimi.
+The same marketplace also ships a `codex` plugin: every command below is available as `/codex:*`, driven by the [OpenAI Codex CLI](https://github.com/openai/codex) — see [Codex](#codex-codex).
 
 This plugin is for Claude Code users who want an easy way to start using Kimi from the workflow they already have.
 
@@ -63,6 +64,27 @@ Then run:
 ```bash
 /kimi:setup
 ```
+
+## Codex (`/codex:*`)
+
+The `codex` plugin in the same marketplace exposes the **same commands** — `/codex:review`, `/codex:review-loop`, `/codex:challenge`, `/codex:explore`, `/codex:crank`, `/codex:crank-batch`, `/codex:crank-next`, `/codex:plan`, `/codex:status`, `/codex:result`, `/codex:cancel`, `/codex:setup`, `/codex:update` — with the same flags, exit codes, background jobs, auto-commit, checkpoints and review gate. Only the agent CLI differs.
+
+```bash
+npm i -g @openai/codex && codex login          # the Codex CLI
+/plugin install codex@ihciah-kimi
+/reload-plugins
+/codex:setup
+```
+
+How it differs from `/kimi:*`:
+
+- **Runtime**: `codex exec --json` (prompt on stdin); resume is native (`codex exec resume <thread>`, handoff `codex resume <thread>`). `CODEX_CLI_BIN` pins a binary.
+- **Real sandboxing**: read-only commands (`review`, `review-loop`, `challenge`, `explore`, `plan`, the review gate) run in Codex's `read-only` sandbox; cranks run in `workspace-write` (writes confined to the working tree). Approvals are always `never` — runs are unattended.
+- **`--effort`** takes Codex's levels: `none|minimal|low|medium|high|xhigh`.
+- **Telemetry** uses the exact token usage Codex reports.
+- **Sessions are per provider**: `/codex:status`/`/codex:result` without an id only see Codex sessions, and `--continue-session` never crosses providers. The review gate has its own toggle (`/codex:setup --enable-review-gate`).
+
+Under the hood both plugins run the same broker (`plugins/codex` links to the engine in `plugins/kimi`); `/codex:*` commands pass `--provider codex`. Install from the GitHub marketplace (or load `claude --plugin-dir ./plugins/codex` while developing): Claude Code dereferences links between plugins of a git-hosted marketplace, but skips them for a marketplace added from a local path. This design is independent of [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc), which drives `codex app-server` and has a different command set — install one or the other, since both use the `/codex:` namespace.
 
 ## Update
 
@@ -425,7 +447,7 @@ Notes:
 
 Some features call third-party services and need a key. All are optional — the broker degrades gracefully (skips the feature with a warning) when a key is missing. Put keys in a `.env` file; the broker auto-loads it starting from your current directory and walking up to the repository root. See `.env.example` for the full template.
 
-> **Security:** a repo's `.env` is treated as untrusted. The broker only imports API keys and numeric/enum `KIMI_*` tuning variables from it (see `ENV_FILE_ALLOWLIST` in `broker.mjs`); anything naming a command or path — `KIMI_NOTIFY_CMD`, `CODEX_CMD`, `KIMI_CLI_BIN`, `KIMI_PLUGIN_DATA`, `NODE_OPTIONS`, ... — must be set in your real environment.
+> **Security:** a repo's `.env` is treated as untrusted. The broker only imports API keys and numeric/enum `KIMI_*` tuning variables from it (see `ENV_FILE_ALLOWLIST` in `broker.mjs`); anything naming a command or path — `KIMI_NOTIFY_CMD`, `KIMI_CLI_BIN`, `CODEX_CLI_BIN`, `KIMI_PLUGIN_DATA`, `NODE_OPTIONS`, ... — must be set in your real environment.
 
 | Env var | Enables |
 |---|---|

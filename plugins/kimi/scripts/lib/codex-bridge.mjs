@@ -1,68 +1,17 @@
-import { spawn, spawnSync } from 'node:child_process';
-import { signalGroup } from './kill.mjs';
-import { timeoutMs } from './timeouts.mjs';
 import { writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
+import { runOneShot } from './agent.mjs';
+import { getProvider } from './providers/index.mjs';
+import { timeoutMs } from './timeouts.mjs';
 
 const VERDICTS = ['APPROVE', 'APPROVE_COMMIT', 'CONCERN', 'DIFFERENT_APPROACH', 'REVISE', 'REJECT'];
 
 /**
- * The Codex command as argv. CODEX_CMD may carry leading arguments
- * ("npx codex") — it is split on whitespace and executed WITHOUT a shell.
- *
- * @returns {string[]}
+ * Cross-agent plan/diff review (`--plan-review` / `--diff-review`) by Codex,
+ * through the same provider layer cranks use: `codex exec` in the read-only
+ * sandbox, prompt on stdin (a task spec or a diff — untrusted text — is never
+ * interpreted by a shell), process group killed on KIMI_CODEX_TIMEOUT_MS.
  */
-function detectCodexCmd() {
-  if (process.env.CODEX_CMD) return process.env.CODEX_CMD.trim().split(/\s+/);
-  // Probe common Codex CLI entrypoints in order; fall back to 'codex' and let
-  // codexReview degrade to SKIP when it is not actually installed.
-  const candidates = ['codex', 'codex-cli'];
-  for (const c of candidates) {
-    const r = spawnSync('which', [c], { stdio: 'ignore' });
-    if (r.status === 0) return [c];
-  }
-  return [candidates[0]];
-}
-
-/**
- * Run Codex without a shell: the prompt (a task spec or a diff — untrusted
- * text) is passed as a plain argv entry, so `$(...)`, backticks and `;` in it
- * are never interpreted. The child leads its own process group; on timeout
- * the whole group is killed (SIGTERM, then SIGKILL after 2s).
- *
- * @returns {Promise<string>} stdout (or stderr when stdout is empty)
- */
-function runCodex(argv, ms) {
-  return new Promise((resolve, reject) => {
-    let stdout = '';
-    let stderr = '';
-    let timedOut = false;
-    let child;
-    try {
-      child = spawn(argv[0], argv.slice(1), { stdio: ['ignore', 'pipe', 'pipe'], detached: true });
-    } catch (e) {
-      reject(e);
-      return;
-    }
-    const timer = setTimeout(() => {
-      timedOut = true;
-      signalGroup(child.pid, 'SIGTERM');
-      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 2000).unref();
-    }, ms);
-    child.stdout.on('data', (d) => { stdout += d; });
-    child.stderr.on('data', (d) => { stderr += d; });
-    child.on('error', (e) => {
-      clearTimeout(timer);
-      reject(e);
-    });
-    child.on('close', (code) => {
-      clearTimeout(timer);
-      if (timedOut && !stdout) reject(new Error(`timed out after ${ms}ms (KIMI_CODEX_TIMEOUT_MS)`));
-      else if (code !== 0 && !stdout) reject(new Error(stderr.trim() || `exit ${code}`));
-      else resolve(stdout || stderr || '');
-    });
-  });
-}
 
 /**
  * Send a prompt to Codex and parse a verdict.
@@ -70,20 +19,18 @@ function runCodex(argv, ms) {
  * @param {string} prompt - the structured prompt to send
  * @param {object} [opts]
  * @param {string} [opts.outputDir] - where to write verdict JSON
+ * @param {string} [opts.cwd] - the working tree Codex may read
  * @returns {Promise<{verdict: string, reason: string, raw: string}>}
  */
 export async function codexReview(prompt, opts = {}) {
-  const argv = [...detectCodexCmd(), '--print', '--yolo', '-p', prompt];
-
-  let raw = '';
-  try {
-    raw = await runCodex(argv, timeoutMs('KIMI_CODEX_TIMEOUT_MS'));
-  } catch (e) {
-    return {
-      verdict: 'SKIP',
-      reason: `Codex unavailable: ${e.message}`,
-      raw: '',
-    };
+  const r = await runOneShot(getProvider('codex'), prompt, {
+    timeoutMs: timeoutMs('KIMI_CODEX_TIMEOUT_MS'),
+    cwd: opts.cwd,
+  });
+  const raw = r.text || '';
+  if (!raw) {
+    const why = r.timedOut ? `timed out after ${timeoutMs('KIMI_CODEX_TIMEOUT_MS')}ms (KIMI_CODEX_TIMEOUT_MS)` : (r.error || 'no answer');
+    return { verdict: 'SKIP', reason: `Codex unavailable: ${why}`, raw: '' };
   }
 
   // Parse verdict from final line. Longest-first so APPROVE_COMMIT is not

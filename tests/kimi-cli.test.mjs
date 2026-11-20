@@ -7,15 +7,20 @@ import { makeTempDir, cleanupTempDir } from './helpers.mjs';
 import {
   buildKimiArgs,
   detectKimiCli,
-  assertSupportedCli,
+  assertKimiSupported as assertSupportedCli,
   resetCliDetectionCache,
   normalizeEffort,
   kimiSpawnEnv,
-  resolveEffort,
-  compareSemver,
+  kimiProvider,
   MIN_KIMI_CODE_VERSION,
-} from '../plugins/kimi/scripts/lib/kimi-cli.mjs';
-import { invokeKimi, extractKimiSessionId } from '../plugins/kimi/scripts/lib/kimi.mjs';
+} from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
+import { compareSemver } from '../plugins/kimi/scripts/lib/semver.mjs';
+import { resolveEffort as resolveEffortFor } from '../plugins/kimi/scripts/lib/effort.mjs';
+import { invokeAgent } from '../plugins/kimi/scripts/lib/agent.mjs';
+import { summarizeTranscript } from '../plugins/kimi/scripts/lib/transcript.mjs';
+
+const resolveEffort = (o) => resolveEffortFor({ ...o, provider: kimiProvider });
+const extractKimiSessionId = async (f) => (await summarizeTranscript(f, kimiProvider)).agentSessionId;
 import { startBackground } from '../plugins/kimi/scripts/lib/job-control.mjs';
 
 // ------------------------------------------------------------------
@@ -201,7 +206,7 @@ test('foreground and background dispatch use the same args (no drift)', async ()
       repoPath: tmpRepo,
       spawnFn: (cmd, args) => { bgArgs = args; return fakeChild(); },
     });
-    const fg = await invokeKimi({
+    const fg = await invokeAgent({
       prompt: 'parity check',
       model: 'k3',
       sessionId: 'parity-fg',

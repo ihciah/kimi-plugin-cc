@@ -4,6 +4,7 @@ description: Iterate Kimi adversarial review → Claude fixes → Kimi re-verifi
 argument-hint: [--base <ref>] [--max-rounds N] [--threshold critical|warning|info] [--effort <level>]
 allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 ---
+<!-- Generated from templates/commands/review-loop.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:review-loop
 

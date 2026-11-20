@@ -13,7 +13,7 @@ import {
   reconcileDeadSession,
 } from '../plugins/kimi/scripts/lib/state.mjs';
 import { spawnSupervisor } from '../plugins/kimi/scripts/lib/job-control.mjs';
-import { invokeKimi, watchSession } from '../plugins/kimi/scripts/lib/kimi.mjs';
+import { invokeAgent, watchSession } from '../plugins/kimi/scripts/lib/agent.mjs';
 import { batchWaitDefaultMs } from '../plugins/kimi/scripts/lib/commands.mjs';
 import { warn, readWarnings } from '../plugins/kimi/scripts/lib/warn.mjs';
 
@@ -242,7 +242,7 @@ test('batchWaitDefaultMs is the crank hard cap plus a 60s margin', (t) => {
 // Idle watchdog: mtime liveness (quiet stdout, active log file)
 // ------------------------------------------------------------------
 
-test('idle watchdog treats recent kimi.log mtime as activity', async (t) => {
+test('idle watchdog treats recent agent.log mtime as activity', async (t) => {
   const tmpPlugin = makeTempDir();
   const binDir = makeTempDir();
   withEnv(t, 'KIMI_PLUGIN_DATA', tmpPlugin);
@@ -253,8 +253,8 @@ test('idle watchdog treats recent kimi.log mtime as activity', async (t) => {
   t.after(() => { cleanupTempDir(tmpPlugin); cleanupTempDir(binDir); });
 
   const sessionId = 'idle-mtime-1';
-  const logFile = path.join(tmpPlugin, 'sessions', sessionId, 'kimi.log');
-  // Quiet on stdout for ~3s (3x the idle window) but touches kimi.log
+  const logFile = path.join(tmpPlugin, 'sessions', sessionId, 'agent.log');
+  // Quiet on stdout for ~3s (3x the idle window) but touches agent.log
   // constantly — a stand-in for a long quiet Shell tool call.
   const shim = path.join(binDir, 'kimi');
   fs.writeFileSync(shim, `#!/usr/bin/env bash
@@ -267,7 +267,7 @@ exit 0
   fs.chmodSync(shim, 0o755);
   withEnv(t, 'KIMI_SHIM_TOUCH', logFile);
 
-  const result = await invokeKimi({ prompt: 'quiet-tool', sessionId, cwd: tmpPlugin });
+  const result = await invokeAgent({ prompt: 'quiet-tool', sessionId, cwd: tmpPlugin });
   assert.equal(result.timedOut, false, 'mtime activity must not count as idle');
   assert.equal(result.exitCode, 0);
   assert.equal(result.finalMessage, 'survived');
@@ -299,7 +299,7 @@ exit 0
   withEnv(t, 'KIMI_SHIM_COUNT', countFile);
 
   const sessionId = 'retry-75-1';
-  const result = await invokeKimi({ prompt: 'flaky', sessionId, cwd: tmpPlugin });
+  const result = await invokeAgent({ prompt: 'flaky', sessionId, cwd: tmpPlugin });
   assert.equal(result.retries, 1, 'one transient failure → one retry');
   assert.equal(result.exitCode, 0);
   assert.equal(result.timedOut, false);

@@ -4,6 +4,7 @@ description: Fetch the final output of a completed Kimi session. Supports verbos
 argument-hint: [<session-id>] [--raw] [--verbose]
 allowed-tools: [Bash]
 ---
+<!-- Generated from templates/commands/result.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:result
 
@@ -21,7 +22,7 @@ allowed-tools: [Bash]
 ## Process
 
 1. **Determine session ID**
-   - If omitted, use the most recent session for this repo (from `.kimi/.session`).
+   - If omitted, use the most recent Kimi session for this repo (tracked under `.kimi/`).
 
 2. **Fetch output**
    ```

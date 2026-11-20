@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
-import { invokeKimi, TIMEOUT_EXIT_CODE } from '../plugins/kimi/scripts/lib/kimi.mjs';
+import { invokeAgent, TIMEOUT_EXIT_CODE } from '../plugins/kimi/scripts/lib/agent.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..');
@@ -14,7 +14,7 @@ test('TIMEOUT_EXIT_CODE is the documented sentinel (124)', () => {
   assert.equal(TIMEOUT_EXIT_CODE, 124);
 });
 
-test('invokeKimi hard-timeout kills a hung kimi and returns timedOut with sentinel exit', async () => {
+test('invokeAgent hard-timeout kills a hung kimi and returns timedOut with sentinel exit', async () => {
   const tmpPlugin = makeTempDir();
   const prevEnv = process.env.KIMI_PLUGIN_DATA;
   const prevTotal = process.env.KIMI_DISPATCH_TIMEOUT_MS;
@@ -31,7 +31,7 @@ test('invokeKimi hard-timeout kills a hung kimi and returns timedOut with sentin
   process.env.PATH = `${binDir}:${prevPath}`;
 
   try {
-    const result = await invokeKimi({
+    const result = await invokeAgent({
       prompt: 'hang',
       role: 'coder',
       sessionId: 'timeout-test-1',
@@ -50,7 +50,7 @@ test('invokeKimi hard-timeout kills a hung kimi and returns timedOut with sentin
   }
 });
 
-test('invokeKimi survives a synchronous spawn error (missing binary) without TDZ crash', async () => {
+test('invokeAgent survives a synchronous spawn error (missing binary) without TDZ crash', async () => {
   const tmpPlugin = makeTempDir();
   const prevEnv = process.env.KIMI_PLUGIN_DATA;
   const prevPath = process.env.PATH;
@@ -59,7 +59,7 @@ test('invokeKimi survives a synchronous spawn error (missing binary) without TDZ
   process.env.PATH = makeTempDir();
 
   try {
-    const result = await invokeKimi({
+    const result = await invokeAgent({
       prompt: 'x',
       role: 'coder',
       sessionId: 'enoent-test-1',

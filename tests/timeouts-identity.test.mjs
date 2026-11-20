@@ -129,18 +129,19 @@ function codexShim(t, body) {
 }
 
 test('codexReview never runs the prompt through a shell', async (t) => {
-  const { dir, p } = codexShim(t, 'printf "%s\\n" "$@"; echo "VERDICT: APPROVE"');
+  const answer = JSON.stringify({ type: 'item.completed', item: { id: 'i0', type: 'agent_message', text: 'VERDICT: APPROVE' } });
+  const { dir, p } = codexShim(t, `cat > "$(dirname "$0")/stdin.txt"; echo '${answer}'`);
   const marker = path.join(dir, 'pwned');
-  withEnv(t, 'CODEX_CMD', p);
+  withEnv(t, 'CODEX_CLI_BIN', p);
   const r = await codexReview(`review this diff\n+ x = $(touch ${marker}); \`touch ${marker}\``);
   assert.equal(r.verdict, 'APPROVE');
   assert.ok(!fs.existsSync(marker), 'shell metacharacters in the prompt must not execute');
-  assert.match(r.raw, /\$\(touch/, 'the prompt reaches codex verbatim');
+  assert.match(fs.readFileSync(path.join(dir, 'stdin.txt'), 'utf-8'), /\$\(touch/, 'the prompt reaches codex verbatim (on stdin)');
 });
 
 test('codexReview is bounded by KIMI_CODEX_TIMEOUT_MS and degrades to SKIP', async (t) => {
   const { p } = codexShim(t, 'sleep 30');
-  withEnv(t, 'CODEX_CMD', p);
+  withEnv(t, 'CODEX_CLI_BIN', p);
   withEnv(t, 'KIMI_CODEX_TIMEOUT_MS', '300');
   const t0 = Date.now();
   const r = await codexReview('anything');

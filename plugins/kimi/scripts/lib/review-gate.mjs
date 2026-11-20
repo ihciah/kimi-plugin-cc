@@ -2,9 +2,11 @@ import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getPluginRoot } from './paths.mjs';
+import { DEFAULT_PROVIDER, providerScopedName } from './providers/index.mjs';
 
 /**
- * Review-gate toggle.
+ * Review-gate toggle, one per provider (each plugin — /kimi, /codex —
+ * registers its own Stop hook and has its own switch).
  *
  * The Stop hook is registered STATICALLY in the plugin's hooks/hooks.json,
  * and scripts/review-gate.mjs exits immediately unless the gate is enabled
@@ -17,8 +19,14 @@ export const HOOKS_FILE = path.resolve(path.dirname(fileURLToPath(import.meta.ur
 
 const GATE_MARKER = 'review-gate.mjs';
 
-export function gateStateFile() {
-  return path.join(getPluginRoot(), 'review-gate.json');
+/** `review-gate.json` (Kimi) / `review-gate-codex.json`. */
+export function gateStateFile(providerName = DEFAULT_PROVIDER) {
+  return path.join(getPluginRoot(), providerScopedName('review-gate', providerName, '.json'));
+}
+
+/** Per-Claude-session consecutive-block counters: `review-gate/` (Kimi) / `review-gate-codex/`. */
+export function gateCounterDir(providerName = DEFAULT_PROVIDER) {
+  return path.join(getPluginRoot(), providerScopedName('review-gate', providerName));
 }
 
 /** Read the toggle. Fail-closed to "disabled" on a missing/corrupt file. */

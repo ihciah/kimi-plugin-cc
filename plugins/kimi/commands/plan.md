@@ -1,9 +1,10 @@
 ---
 name: kimi:plan
-description: Generate a structured implementation plan via the broker's plan mode. Read-only by prompt contract.
+description: Generate a structured implementation plan via the broker's plan mode. Read-only.
 argument-hint: <feature-description>
 allowed-tools: [Bash, Read, Task]
 ---
+<!-- Generated from templates/commands/plan.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:plan
 
@@ -48,5 +49,5 @@ allowed-tools: [Bash, Read, Task]
 
 ## Notes
 
-- Planning is enforced by the prompt (`--mode plan`), not by tool exclusion — Kimi Code 0.x cannot exclude tools headlessly.
+- Planning is enforced by the prompt (`--mode plan`), not by tool exclusion — Kimi Code cannot exclude tools headlessly.
 - Can be fed into `/kimi:crank` for execution.

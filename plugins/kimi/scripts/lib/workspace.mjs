@@ -1,6 +1,7 @@
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './exec.mjs';
+import { DEFAULT_PROVIDER, providerScopedName } from './providers/index.mjs';
 
 /**
  * Repo root of `start`, or `start` itself when it is not inside a git repo.
@@ -11,20 +12,28 @@ export async function findRepoRoot(start = process.cwd()) {
   return r.code === 0 ? r.stdout.trim() : start;
 }
 
-export async function readRepoSession(repoPath) {
+/**
+ * Each provider tracks its own latest session per repo, so `/codex:result`
+ * never picks up a Kimi run (and vice versa): `.kimi/.session` for Kimi,
+ * `.kimi/.session-<provider>` for the others.
+ */
+function repoSessionFile(repoPath, providerName) {
+  return path.join(repoPath, '.kimi', providerScopedName('.session', providerName));
+}
+
+export async function readRepoSession(repoPath, providerName = DEFAULT_PROVIDER) {
   try {
-    const data = await readFile(path.join(repoPath, '.kimi', '.session'), 'utf-8');
+    const data = await readFile(repoSessionFile(repoPath, providerName), 'utf-8');
     return data.trim() || null;
   } catch {
     return null;
   }
 }
 
-export async function writeRepoSession(repoPath, sessionId) {
-  const dir = path.join(repoPath, '.kimi');
-  await mkdir(dir, { recursive: true });
+export async function writeRepoSession(repoPath, sessionId, providerName = DEFAULT_PROVIDER) {
+  await mkdir(path.join(repoPath, '.kimi'), { recursive: true });
   await ensureKimiExcluded(repoPath);
-  await writeFile(path.join(dir, '.session'), sessionId);
+  await writeFile(repoSessionFile(repoPath, providerName), sessionId);
 }
 
 const excluded = new Set();

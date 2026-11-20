@@ -82,10 +82,10 @@ test('validateWithRetry resumes the session with only the correction note', asyn
   let retriedWith = null;
   const r = await validateWithRetry({
     mode: 'review',
-    result: { finalMessage: bad, exitCode: 0, kimiSessionId: 'session_1' },
+    result: { finalMessage: bad, exitCode: 0, agentSessionId: 'session_1' },
     invokeRetry: async (note, resumeId) => {
       retriedWith = { note, resumeId };
-      return { finalMessage: VALID_REVIEW, exitCode: 0, kimiSessionId: 'session_1' };
+      return { finalMessage: VALID_REVIEW, exitCode: 0, agentSessionId: 'session_1' };
     },
   });
   assert.equal(r.retried, true);

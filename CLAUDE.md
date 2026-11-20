@@ -2,7 +2,7 @@
 
 ## Overview
 
-`kimi-plugin-cc` is a Claude Code plugin that bridges Claude Code and the Kimi Code CLI (0.x and 2.x; the legacy Python `kimi-cli` 1.x is rejected), enabling users to:
+`kimi-plugin-cc` ships two Claude Code plugins over one shared broker: `kimi` (`/kimi:*`, the Kimi Code CLI 0.x/2.x; the legacy Python `kimi-cli` 1.x is rejected) and `codex` (`/codex:*`, the OpenAI Codex CLI). Both expose the same commands, enabling users to:
 
 1. **Review code** with Kimi — adversarial bug hunt (`/kimi:review`), design challenge (`/kimi:challenge`), or an iterative review → Claude fix → Kimi re-verify loop (`/kimi:review-loop`)
 2. **Explore codebases** read-only before making changes
@@ -13,19 +13,25 @@
 ## Architecture
 
 ```
-Claude Code ─► slash command ─► broker.mjs ─► dispatch.mjs ─► kimi CLI
-                 (.md file)      (args, .env)   runDispatch     (kimi -p, stream-json)
-                                                   │
+Claude Code ─► slash command ─► broker.mjs ─► dispatch.mjs ─► agent.mjs ─► provider CLI
+                 (.md file)      (args, .env,   runDispatch    invokeAgent   kimi -p stream-json
+                                  --provider)      │                         codex exec --json
                                    foreground ─────┤──── background
                                    runCrank inline │     spawnSupervisor → `broker supervise`
                                                    │       → the SAME runCrank, detached
 ```
 
+- **Providers** (`lib/providers/{index,kimi,codex}.mjs`) own everything CLI-specific: detection, argv/env/stdin, effort levels, transcript → normalized events, session discovery, real usage, cost rates, doctor, handoff/export. Everything else (dispatch, runner, watchdogs, commit, checkpoints, telemetry, `watch`, review gate) works on normalized events only — never add provider checks outside `lib/providers/`.
+- The global `--provider kimi|codex` flag (default kimi) selects the provider; `/codex:*` commands pass `--provider codex`. Sessions record `meta.provider`, so session-bound commands use the session's own provider; the flag only scopes "latest session" and list views.
+- `plugins/codex/` is its own plugin (namespace `codex`) whose `scripts/ roles/ prompts/ schemas/` are relative symlinks into `plugins/kimi/` (dereferenced when installed from the git marketplace). Its own files: `.claude-plugin/plugin.json`, `hooks/hooks.json`, generated `commands/`.
+- **Command files are generated** from `templates/commands/*.md` (`npm run gen:commands`; `{{var}}`, `{{#kimi}}…{{/kimi}}`, `{{^kimi}}…{{/kimi}}`). Never edit `plugins/*/commands/*.md` by hand — `tests/commands-sync.test.mjs` and the release check fail on drift.
+
 - `runDispatch` = gates + prompt assembly: resume/checkpoint, origin divergence, preflight, plan review, context/docs/research enrichment (concurrent), role prompt.
-- `runCrank` = the crank + every post-run step: exit-75 retry, watchdogs, review schema validation (+1 retry), timeout handling, API validation, diff review, terminal status, auto-commit, task status, external-doc monitoring, telemetry, notification. Foreground and background run the identical pipeline.
-- Kimi never commits: the coder role forbids git mutations and the plugin commits per `--auto-commit` (read-only role defaults to `off`).
-- The Kimi session id is discovered while a crank runs (`<!-- kimi-plugin-cc session <id> -->` prompt marker matched via `kimi session list --json`), so interrupted cranks stay resumable.
-- Command files are named `<name>.md` (no `kimi:` prefix) — Claude Code exposes them as `/kimi:<name>`.
+- `runCrank` = the crank + every post-run step: provider transient-exit retry (Kimi: 75), watchdogs, review schema validation (+1 retry), timeout handling, API validation, diff review, terminal status, auto-commit, task status, external-doc monitoring, telemetry, notification. Foreground and background run the identical pipeline.
+- The agent never commits: the coder role forbids git mutations and the plugin commits per `--auto-commit` (read-only role defaults to `off`).
+- The native session id is captured while a crank runs, so interrupted cranks stay resumable: Codex prints its `thread_id` first; Kimi only at the end, so it is discovered via a `<!-- kimi-plugin-cc session <id> -->` prompt marker matched with `kimi session list --json`.
+- Read-only runs (explore role, plan mode, review gate, plan/diff review) are a prompt contract on Kimi and the `read-only` sandbox on Codex; Codex cranks run in `workspace-write`.
+- Command files are named `<name>.md` (no `kimi:` prefix) — Claude Code exposes them as `/<plugin>:<name>`.
 - Commands invoke the broker as `node "${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs" ...` — never a repo-relative path (the plugin is installed outside the user's project).
 - Prompts containing diffs/specs/user text go in via `--prompt-file <path>` or `--prompt-file -` (stdin), never inlined into `--prompt '...'`.
 - Review contract (`prompts/review.md`, enforced in `lib/validate-review.mjs`): adversarial, `critical`/`warning` findings need a `scenario`; follow-up rounds return `verification` verdicts. `/kimi:review-loop` chains rounds with `dispatch --continue-session <previous broker session id>`.
@@ -37,8 +43,10 @@ Claude Code ─► slash command ─► broker.mjs ─► dispatch.mjs ─► ki
 | `plugins/kimi/scripts/broker.mjs` | CLI entry: `.env` allowlist loading, argument parsing/validation, dispatch to handlers |
 | `plugins/kimi/scripts/lib/commands.mjs` | Command handlers (status, result, batch, next, doctor, ...) |
 | `plugins/kimi/scripts/lib/dispatch.mjs` | The dispatch pipeline (`runDispatch`, `runCrank`, `superviseSession`) |
-| `plugins/kimi/scripts/lib/kimi.mjs` | Spawns `kimi` (retry, watchdogs, large-prompt file fallback), transcript parsing, `watch` |
-| `plugins/kimi/scripts/lib/kimi-cli.mjs` | CLI detection, argv builder, `kimiBin()` (`KIMI_CLI_BIN`), effort levels |
+| `plugins/kimi/scripts/lib/agent.mjs` | Provider-agnostic runner: spawn (retry, watchdogs, large-prompt file fallback), `runOneShot` (gate/plan/diff review), `watch` |
+| `plugins/kimi/scripts/lib/providers/*.mjs` | Provider registry + the Kimi Code and Codex CLI adapters |
+| `plugins/kimi/scripts/lib/transcript.mjs` / `effort.mjs` / `args.mjs` | Normalized transcript view, per-mode effort policy, broker flag grammar |
+| `templates/commands/*.md` + `scripts/gen-commands.mjs` | Single source for both plugins' slash commands |
 | `plugins/kimi/scripts/lib/job-control.mjs` | Detached supervisor spawn, cancellation |
 | `plugins/kimi/scripts/lib/commit.mjs` | Session-scoped auto-commit (temp index, pre-dirty exclusion, repo lock) |
 | `plugins/kimi/scripts/lib/checkpoint.mjs` | Cancel checkpoints (binary patch incl. new files) and restore |
@@ -60,24 +68,26 @@ Kimi Code 0.x has no `--agent-file` and cannot restrict tools in headless mode, 
 
 ## Session Model
 
-- Sessions live in `~/.kimi-plugin-cc/sessions/<uuid>/`: `meta.json`, `output.jsonl` (kimi transcript), `kimi.log` (kimi stderr), `pid` (supervisor, `"<pid> <epoch_ms>"`), `kimi.pid` (crank), `supervisor.log`, optional `prompt.md` (oversized prompts).
-- `meta.pre_dirty_paths` records the user's own uncommitted work at dispatch time; auto-commit and checkpoints never attribute those paths to Kimi.
-- The latest session per repo is tracked in `<repo>/.kimi/.session`; per-repo state (warnings, checkpoints, monitors, origin cache) lives under `<repo>/.kimi/state/`. `.kimi/` is added to `.git/info/exclude` automatically.
+- Sessions (both providers) live in `~/.kimi-plugin-cc/sessions/<uuid>/`: `meta.json` (`provider`, `agent_session_id`; legacy metas: `kimi_session_id`), `output.jsonl` (the provider's raw transcript), `agent.log` (agent stderr), `pid` (supervisor, `"<pid> <epoch_ms>"`), `agent.pid` (crank; `kimi.pid` in older sessions), `supervisor.log`, optional `prompt.md` (oversized argv prompts).
+- `meta.pre_dirty_paths` records the user's own uncommitted work at dispatch time; auto-commit and checkpoints never attribute those paths to the agent.
+- The latest session per repo and provider is tracked in `<repo>/.kimi/.session` (Kimi) / `.kimi/.session-codex`; per-repo state (warnings, checkpoints, monitors, origin cache) lives under `<repo>/.kimi/state/`. `.kimi/` is added to `.git/info/exclude` automatically.
 - A background session whose supervisor died is reconciled to `interrupted` by `status`, `watch`, `batch` and list views.
 
 ## Configuration
 
 - Kimi Code config: `~/.kimi-code/config.toml` (`KIMI_CODE_HOME` overrides the dir)
+- Codex config: `~/.codex/config.toml` (`CODEX_HOME` overrides the dir)
 - Plugin data: `~/.kimi-plugin-cc/` (or `KIMI_PLUGIN_DATA`)
-- Review gate toggle: `~/.kimi-plugin-cc/review-gate.json` (`broker review-gate --enable|--disable`; no reload needed)
-- `.env` (cwd, walking up to the repo root) is **untrusted**: only API keys and numeric/enum tuning vars on the allowlist in `broker.mjs` (`ENV_FILE_ALLOWLIST`) are imported. Command/path vars (`KIMI_NOTIFY_CMD`, `CODEX_CMD`, `KIMI_CLI_BIN`, `KIMI_PLUGIN_DATA`, ...) must come from the real environment.
+- Review gate toggles: `~/.kimi-plugin-cc/review-gate.json` / `review-gate-codex.json` (`broker [--provider codex] review-gate --enable|--disable`; no reload needed)
+- `.env` (cwd, walking up to the repo root) is **untrusted**: only API keys and numeric/enum tuning vars on the allowlist in `broker.mjs` (`ENV_FILE_ALLOWLIST`) are imported. Command/path vars (`KIMI_NOTIFY_CMD`, `KIMI_CLI_BIN`, `CODEX_CLI_BIN`, `KIMI_PLUGIN_DATA`, `CODEX_HOME`, ...) must come from the real environment.
 
 ### Runtime env contract
 
 | Env var | Default | Effect |
 |---------|---------|--------|
 | `KIMI_PLUGIN_DATA` | `~/.kimi-plugin-cc/` | Root dir for session state |
-| `KIMI_CLI_BIN` | `kimi` | The kimi executable used by every spawn site (doctor, cranks, export, review gate) |
+| `KIMI_CLI_BIN` | `kimi` | The kimi executable used by every Kimi spawn site (doctor, cranks, export, review gate) |
+| `CODEX_CLI_BIN` | `codex` | The codex executable used by every Codex spawn site (doctor, cranks, review gate, `--plan-review`/`--diff-review`) |
 | `KIMI_DISPATCH_TIMEOUT_MS` | `2400000` (40m) | Hard wall-clock timeout per crank attempt. On expiry: SIGTERM to the process group, SIGKILL after 2s. |
 | `KIMI_IDLE_TIMEOUT_MS` | `300000` (5m) | Idle-output watchdog (transcript bytes or log/transcript mtime count as activity). |
 | `KIMI_MAX_COST_USD` | `0` (off) | Live cost-estimate watchdog (`--max-cost` overrides). |
@@ -111,12 +121,12 @@ A timeout is **terminal** — never retried (only exit-75 transient errors retry
 
 - Lint: `npm run lint` (syntax, unused imports, no dynamic builtin imports — zero dependencies)
 - Unit tests: `npm test` (Node.js built-in test runner)
-- Smoke tests: `npm run smoke` (end-to-end with a temp git repo; `KIMI_SMOKE_FAKE=1` uses a scripted kimi, as CI does)
+- Smoke tests: `npm run smoke` (end-to-end with a temp git repo; `KIMI_SMOKE_FAKE=1` uses a scripted kimi and `tests/fixtures/fake-codex.mjs`, as CI does)
 - CI: GitHub Actions on push/PR to main — ubuntu + macOS × Node 20/22, lint + unit + smoke
 
 ## Release Checklist
 
-1. Update version in `package.json`, `marketplace.json`, `plugin.json`, `kimi.plugin.json`
+1. Update version in `package.json`, `marketplace.json` (metadata + every plugin), `plugins/kimi` and `plugins/codex` `plugin.json`, `kimi.plugin.json` (`npm run release` bumps them all)
 2. Add release notes to `CHANGELOG.md`
-3. Run `npm run lint && npm test && KIMI_SMOKE_FAKE=1 npm run smoke`
+3. Run `npm run gen:commands -- --check && npm run lint && npm test && KIMI_SMOKE_FAKE=1 npm run smoke`
 4. Commit, tag, push

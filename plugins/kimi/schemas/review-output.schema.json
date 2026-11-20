@@ -1,7 +1,7 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "kimi-plugin-cc/review-output",
-  "title": "Kimi Review Output",
+  "title": "Agent Review Output",
   "type": "object",
   "required": [
     "summary"

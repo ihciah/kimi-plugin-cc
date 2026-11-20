@@ -1,20 +1,19 @@
-import { readFile, writeFile, readdir } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import os from 'node:os';
 import { warn } from './warn.mjs';
-
-const DEFAULT_COST_PER_1M_INPUT = Number(process.env.KIMI_COST_PER_1M_INPUT || 0.5);
-const DEFAULT_COST_PER_1M_OUTPUT = Number(process.env.KIMI_COST_PER_1M_OUTPUT || 2.0);
-const DEFAULT_COST_PER_1M_CACHED = Number(process.env.KIMI_COST_PER_1M_CACHED || 0.1);
+import { getProvider, providerOf, agentSessionIdOf } from './providers/index.mjs';
+import { readTranscriptEvents, summarizeEvents } from './transcript.mjs';
 
 /**
- * Cost in USD for a token mix, at the configured KIMI_COST_PER_1M_* rates.
+ * Cost in USD for a token mix at a provider's rates (provider.costRates()).
  */
-export function estimateCostUsd(promptTokens, completionTokens, cachedTokens = 0) {
-  return ((promptTokens - cachedTokens) / 1_000_000) * DEFAULT_COST_PER_1M_INPUT +
-    (completionTokens / 1_000_000) * DEFAULT_COST_PER_1M_OUTPUT +
-    (cachedTokens / 1_000_000) * DEFAULT_COST_PER_1M_CACHED;
+export function estimateCostUsd(promptTokens, completionTokens, cachedTokens = 0, rates = getProvider().costRates()) {
+  return ((promptTokens - cachedTokens) / 1_000_000) * rates.input +
+    (completionTokens / 1_000_000) * rates.output +
+    (cachedTokens / 1_000_000) * rates.cached;
 }
+
+const round4 = (v) => Math.round(v * 10000) / 10000;
 
 /**
  * Rough live-cost estimate for a RUNNING crank from its transcript size in
@@ -22,15 +21,9 @@ export function estimateCostUsd(promptTokens, completionTokens, cachedTokens = 0
  * watchdog; real input costs are typically higher, so caps need headroom.
  * Post-run telemetry with real usage reconciles the accounting.
  */
-export function estimateTranscriptCostUsd(transcriptBytes) {
-  return ((transcriptBytes / 4) / 1_000_000) * DEFAULT_COST_PER_1M_OUTPUT;
+export function estimateTranscriptCostUsd(transcriptBytes, rates = getProvider().costRates()) {
+  return ((transcriptBytes / 4) / 1_000_000) * rates.output;
 }
-
-// Tool names across Kimi Code generations (0.x used ReadFile/WriteFile/
-// StrReplaceFile/Shell; 2.x uses Read/Write/Edit/Bash).
-export const READ_TOOLS = new Set(['ReadFile', 'Read', 'Grep', 'Glob', 'LS', 'ListFiles']);
-export const WRITE_TOOLS = new Set(['WriteFile', 'Write', 'Edit', 'MultiEdit', 'StrReplaceFile', 'CreateFile', 'ApplyPatch', 'NotebookEdit']);
-export const SHELL_TOOLS = new Set(['Shell', 'Bash']);
 
 const VERIFY_CMD = new RegExp([
   String.raw`\beval_?\d`,
@@ -44,7 +37,7 @@ const VERIFY_CMD = new RegExp([
   String.raw`\w_test\.(py|go)\b`,
   String.raw`\.(test|spec)\.[cm]?[jt]sx?\b`,
 ].join('|'));
-const READONLY_CMD = /^\s*(ls|cat|head|tail|wc|pwd|find|grep|rg|tree|stat|file|which|echo|git\s+(status|diff|log|show|branch|rev-parse|ls-files|blame))\b/;
+const READONLY_CMD = /^\s*(ls|cat|head|tail|wc|pwd|find|grep|rg|tree|stat|file|which|echo|sed\s+-n|nl|git\s+(status|diff|log|show|branch|rev-parse|ls-files|blame))\b/;
 
 /**
  * Classify a shell command for phase telemetry and `watch` progress.
@@ -57,193 +50,62 @@ export function classifyShellCommand(cmd) {
   return 'write';
 }
 
-/** The command string of a Shell/Bash tool call (arguments may be a JSON string). */
-export function shellCommandOf(tc) {
-  let args = tc?.function?.arguments ?? tc?.arguments ?? tc?.args ?? '';
-  if (typeof args === 'string') {
-    try {
-      args = JSON.parse(args);
-    } catch {
-      return args;
-    }
-  }
-  return (args && (args.command || args.cmd)) || '';
-}
-
-function textLen(content) {
-  if (typeof content === 'string') return content.length;
-  if (Array.isArray(content)) {
-    return content.reduce((n, part) => {
-      if (typeof part === 'string') return n + part.length;
-      if (part && typeof part.text === 'string') return n + part.text.length;
-      if (part && typeof part.think === 'string') return n + part.think.length;
-      return n;
-    }, 0);
-  }
-  return 0;
-}
-
 /**
- * Parse an output.jsonl file and return a telemetry rollup.
+ * Telemetry rollup of a transcript.
  *
- * Kimi's stream-json transcript contains NO token-usage field — each line is
- * only `{role, content, tool_calls|tool_call_id}`. (Real usage lives in the
- * Kimi Code session's wire.jsonl; see parseWireUsage.) Token counts here are
- * therefore ESTIMATED from content length (~4 chars/token) and flagged
- * `estimated: true` so the supervisor is never misled that they are exact.
- * Phases are derived from the ordering of real tool calls (read/grep → exploration,
- * write/edit → implementation, eval/test shell → verification).
+ * Token counts are exact when the provider reports usage in its stream
+ * (Codex `turn.completed`); otherwise they are ESTIMATED from text volume
+ * (~4 chars/token) and flagged `estimated: true` — attachTelemetry then tries
+ * the provider's own session store (Kimi Code wire.jsonl). Phases are derived
+ * from the ordering of real tool calls (read → exploration, write →
+ * implementation, test/eval shell → verification).
  *
  * @param {string} outputFile - path to output.jsonl
- * @returns {Promise<{prompt_tokens:number, completion_tokens:number, cached_tokens:number, estimated:boolean, estimated_cost_usd:number, tool_calls:{read:number,write:number,verify:number}, phases:{exploration_sec:number, implementation_sec:number, verification_sec:number}}>}
+ * @param {object} [provider] - the provider that wrote the transcript
+ * @returns {Promise<null|{prompt_tokens:number, completion_tokens:number, cached_tokens:number, estimated:boolean, estimated_cost_usd:number, tool_calls:{read:number,write:number,verify:number}, phases:{exploration_sec:number, implementation_sec:number, verification_sec:number}}>}
  */
-export async function parseTelemetry(outputFile) {
+export async function parseTelemetry(outputFile, provider = getProvider()) {
+  const events = await readTranscriptEvents(outputFile, provider);
+  if (!events) {
+    await warn('telemetry', `cannot read transcript ${outputFile}`, 'warning');
+    return null;
+  }
+
   let inputChars = 0;
   let outputChars = 0;
-  const order = [];
-
-  let data;
-  try {
-    data = await readFile(outputFile, 'utf-8');
-  } catch (e) {
-    await warn('telemetry', e, 'warning');
-    return null;
-  }
-
-  const lines = data.trim().split('\n').filter(Boolean);
-  for (let i = 0; i < lines.length; i++) {
-    let obj;
-    try {
-      obj = JSON.parse(lines[i]);
-    } catch {
-      continue;
-    }
-
-    const len = textLen(obj.content);
-    if (obj.role === 'assistant') outputChars += len;
-    else inputChars += len;
-
-    if (Array.isArray(obj.tool_calls)) {
-      for (const tc of obj.tool_calls) {
-        const name = tc.function?.name || tc.name || '';
-        if (READ_TOOLS.has(name)) {
-          order.push('read');
-        } else if (WRITE_TOOLS.has(name)) {
-          order.push('write');
-        } else if (SHELL_TOOLS.has(name)) {
-          order.push(classifyShellCommand(shellCommandOf(tc)));
-        }
-      }
-    }
-  }
-
-  const promptTokens = Math.round(inputChars / 4);
-  const completionTokens = Math.round(outputChars / 4);
-  const cachedTokens = 0;
-
-  const inputCost = (promptTokens / 1_000_000) * DEFAULT_COST_PER_1M_INPUT;
-  const outputCost = (completionTokens / 1_000_000) * DEFAULT_COST_PER_1M_OUTPUT;
-  const cachedCost = (cachedTokens / 1_000_000) * DEFAULT_COST_PER_1M_CACHED;
-  const estimatedCost = inputCost + outputCost + cachedCost;
-
   const counts = { read: 0, write: 0, verify: 0 };
-  for (const p of order) counts[p]++;
-  const total = order.length || 1;
+  for (const e of events) {
+    if (e.kind === 'input') inputChars += e.chars;
+    else if (e.kind === 'output') outputChars += e.chars;
+    else if (e.kind === 'tool') {
+      if (e.category === 'read') counts.read++;
+      else if (e.category === 'write') counts.write++;
+      else if (e.category === 'shell') counts[classifyShellCommand(e.command)]++;
+    }
+  }
 
+  const { usage } = summarizeEvents(events);
+  const tokens = usage || {
+    prompt_tokens: Math.round(inputChars / 4),
+    completion_tokens: Math.round(outputChars / 4),
+    cached_tokens: 0,
+  };
+  const rates = provider.costRates();
   return {
-    prompt_tokens: promptTokens,
-    completion_tokens: completionTokens,
-    cached_tokens: cachedTokens,
-    estimated: true,
-    estimated_cost_usd: Math.round(estimatedCost * 10000) / 10000,
+    prompt_tokens: tokens.prompt_tokens,
+    completion_tokens: tokens.completion_tokens,
+    cached_tokens: tokens.cached_tokens,
+    estimated: !usage,
+    ...(usage ? { usage_records: usage.records } : {}),
+    estimated_cost_usd: round4(estimateCostUsd(tokens.prompt_tokens, tokens.completion_tokens, tokens.cached_tokens, rates)),
     tool_calls: counts,
-    phases: phaseSeconds(counts, total),
+    // Count-weighted; attachTelemetry scales them to wall-clock seconds.
+    phases: {
+      exploration_sec: counts.read,
+      implementation_sec: counts.write,
+      verification_sec: counts.verify,
+    },
   };
-}
-
-/**
- * Apportion phase wall-clock from tool-call counts. Kimi emits no per-event
- * timestamps, so phases are weighted by how many read/write/verify tool calls
- * fired. The absolute duration is unknown at parse time; attachTelemetry scales
- * this against meta.started_at..finished_at when both are present.
- */
-function phaseSeconds(counts, total) {
-  return {
-    exploration_sec: counts.read,
-    implementation_sec: counts.write,
-    verification_sec: counts.verify,
-  };
-}
-
-/**
- * Parse REAL token usage from a Kimi Code 0.x session's wire.jsonl files.
- *
- * 0.x persists every session under
- * `<KIMI_CODE_HOME>/sessions/<workDirKey>/<sessionId>/agents/<agent>/wire.jsonl`
- * and records `{"type":"usage.record","usage":{inputOther,output,inputCacheRead,
- * inputCacheCreation}}` events — the exact token accounting the stream-json
- * transcript lacks. The workDirKey encoding is an internal detail, so the
- * session is located by scanning for the session-id directory instead.
- *
- * @param {string} kimiSessionId - the `session_...` id captured from stream-json
- * @param {object} [opts]
- * @param {string} [opts.kimiCodeHome] - defaults to $KIMI_CODE_HOME or ~/.kimi-code
- * @returns {Promise<null|{prompt_tokens:number, completion_tokens:number, cached_tokens:number, records:number}>}
- */
-export async function parseWireUsage(kimiSessionId, opts = {}) {
-  if (!kimiSessionId) return null;
-  const home = opts.kimiCodeHome || process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
-
-  // Locate <home>/sessions/*/<kimiSessionId>/agents/*/wire.jsonl
-  const wireFiles = [];
-  let workDirs;
-  try {
-    workDirs = await readdir(path.join(home, 'sessions'));
-  } catch {
-    return null;
-  }
-  for (const wd of workDirs) {
-    let agents;
-    try {
-      agents = await readdir(path.join(home, 'sessions', wd, kimiSessionId, 'agents'));
-    } catch {
-      continue; // session not under this workdir
-    }
-    for (const agent of agents) {
-      wireFiles.push(path.join(home, 'sessions', wd, kimiSessionId, 'agents', agent, 'wire.jsonl'));
-    }
-  }
-  if (wireFiles.length === 0) return null;
-
-  let input = 0;
-  let output = 0;
-  let cached = 0;
-  let records = 0;
-  for (const file of wireFiles) {
-    let data;
-    try {
-      data = await readFile(file, 'utf-8');
-    } catch {
-      continue;
-    }
-    for (const line of data.split('\n')) {
-      if (!line.includes('"usage.record"')) continue;
-      let obj;
-      try {
-        obj = JSON.parse(line);
-      } catch {
-        continue;
-      }
-      if (obj.type !== 'usage.record' || !obj.usage) continue;
-      const u = obj.usage;
-      input += (u.inputOther || 0) + (u.inputCacheRead || 0) + (u.inputCacheCreation || 0);
-      output += u.output || 0;
-      cached += u.inputCacheRead || 0;
-      records++;
-    }
-  }
-  if (records === 0) return null;
-  return { prompt_tokens: input, completion_tokens: output, cached_tokens: cached, records };
 }
 
 /**
@@ -256,9 +118,6 @@ export async function attachTelemetry(sessionId, sessionsDir) {
   const outputFile = path.join(sessionsDir, sessionId, 'output.jsonl');
   const metaFile = path.join(sessionsDir, sessionId, 'meta.json');
 
-  const telemetry = await parseTelemetry(outputFile);
-  if (!telemetry) return;
-
   let meta;
   try {
     meta = JSON.parse(await readFile(metaFile, 'utf-8'));
@@ -266,24 +125,23 @@ export async function attachTelemetry(sessionId, sessionsDir) {
     await warn('telemetry', e, 'warning');
     return;
   }
+  const provider = providerOf(meta);
+  const telemetry = await parseTelemetry(outputFile, provider);
+  if (!telemetry) return;
 
-  // Prefer REAL token usage from the Kimi Code session's wire.jsonl (available
-  // since 0.x) over the chars/4 estimate. Telemetry is best-effort: any failure
-  // here just keeps the estimate.
-  if (meta.kimi_session_id) {
+  // Prefer REAL usage from the provider's own session store over the
+  // chars/4 estimate. Best-effort: any failure keeps the estimate.
+  const agentSessionId = agentSessionIdOf(meta);
+  if (telemetry.estimated && provider.realUsage && agentSessionId) {
     try {
-      const real = await parseWireUsage(meta.kimi_session_id);
+      const real = await provider.realUsage(agentSessionId);
       if (real) {
         telemetry.prompt_tokens = real.prompt_tokens;
         telemetry.completion_tokens = real.completion_tokens;
         telemetry.cached_tokens = real.cached_tokens;
         telemetry.estimated = false;
         telemetry.usage_records = real.records;
-        telemetry.estimated_cost_usd = Math.round(
-          (((real.prompt_tokens - real.cached_tokens) / 1_000_000) * DEFAULT_COST_PER_1M_INPUT +
-            (real.completion_tokens / 1_000_000) * DEFAULT_COST_PER_1M_OUTPUT +
-            (real.cached_tokens / 1_000_000) * DEFAULT_COST_PER_1M_CACHED) * 10000
-        ) / 10000;
+        telemetry.estimated_cost_usd = round4(estimateCostUsd(real.prompt_tokens, real.completion_tokens, real.cached_tokens, provider.costRates()));
       }
     } catch (e) {
       await warn('telemetry', e, 'info');

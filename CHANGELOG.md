@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+### Codex support (`/codex:*`)
+
+- **New `codex` plugin** in the same marketplace with every existing command (`review`, `review-loop`, `challenge`, `explore`, `crank`, `crank-batch`, `crank-next`, `plan`, `status`, `result`, `cancel`, `setup`, `update`) under `/codex:`. It shares the broker with `/kimi:` (`plugins/codex/{scripts,roles,prompts,schemas}` link into `plugins/kimi`) and selects it with the new global `--provider codex` flag.
+- **Provider layer** (`scripts/lib/providers/`): everything CLI-specific — detection, argv, effort levels, transcript parsing, session discovery, real usage, doctor, handoff/export — lives behind one contract; dispatch, background supervisor, watchdogs, auto-commit, checkpoints, telemetry, `watch` and the review gate are provider-agnostic. `lib/kimi.mjs` became the generic runner `lib/agent.mjs`; `lib/kimi-cli.mjs` moved to `lib/providers/kimi.mjs`; effort policy is `lib/effort.mjs`.
+- **Codex runtime**: `codex exec --json` with the prompt on stdin, native resume (`codex exec resume <thread>`), the thread id captured from the first event. Read-only roles and plan mode run in the `read-only` sandbox, cranks in `workspace-write`, approvals `never`. Exact token usage from `turn.completed`. The idle watchdog no longer fires while a tool call is in flight.
+- **Per-provider state**: sessions record `provider` and `agent_session_id` (legacy `kimi_session_id` still read); latest-session pointers (`.kimi/.session`, `.kimi/.session-codex`), list views, `--continue-session` and the review gate (`review-gate-codex.json`, `CODEX_REVIEW_GATE_MODEL`/`_EFFORT`) are scoped per provider.
+- **Commands are generated** from `templates/commands/` (`npm run gen:commands`); a test and the release check fail on drift.
+- **`--plan-review` / `--diff-review` now run real Codex** (`codex exec`, read-only sandbox) through the provider layer. The old invocation (`codex --print --yolo -p`) did not exist on the Codex CLI; `CODEX_CMD` is replaced by `CODEX_CLI_BIN`.
+- Renamed session files: crank pid `agent.pid` (cancel still reads `kimi.pid`), stderr `agent.log`. Role prompts are provider-neutral (`${WORK_DIR}` placeholder).
+
 > Hardening sweep over 0.4.0: stricter broker CLI, a detached supervisor for
 > background cranks, safer kills and commits, and doc-accuracy fixes.
 

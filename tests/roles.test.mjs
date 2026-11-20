@@ -9,14 +9,14 @@ test('listRoles exposes coder and explore', () => {
 
 test('loadRolePrompt returns the coder system prompt with workDir substituted', async () => {
   const prompt = await loadRolePrompt('coder', { workDir: '/tmp/repo-x' });
-  assert.match(prompt, /Kimi Coder Agent/);
+  assert.match(prompt, /# Coder Agent/);
   assert.ok(prompt.includes('/tmp/repo-x'), 'workDir must be substituted');
-  assert.ok(!prompt.includes('${KIMI_WORK_DIR}'), 'placeholder must be fully replaced');
+  assert.ok(!prompt.includes('${WORK_DIR}'), 'placeholder must be fully replaced');
 });
 
 test('loadRolePrompt returns the explore system prompt and keeps it read-only', async () => {
   const prompt = await loadRolePrompt('explore', { workDir: '/tmp/repo-y' });
-  assert.match(prompt, /Kimi Explore Agent/);
+  assert.match(prompt, /# Explore Agent/);
   assert.match(prompt, /[Rr]ead-only/);
   assert.ok(prompt.includes('/tmp/repo-y'));
 });

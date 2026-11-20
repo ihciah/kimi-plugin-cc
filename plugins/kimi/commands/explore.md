@@ -4,6 +4,7 @@ description: Deep codebase exploration via the broker's read-only --role explore
 argument-hint: <question> [--background]
 allowed-tools: [Bash, Read, Task]
 ---
+<!-- Generated from templates/commands/explore.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:explore
 
@@ -58,5 +59,5 @@ allowed-tools: [Bash, Read, Task]
 
 ## Notes
 
-- Runs under the broker's `--role explore`: the read-only role prompt in `${CLAUDE_PLUGIN_ROOT}/roles/explore.md` is composed into the head of the `-p` prompt (`--agent-file` YAMLs no longer exist in Kimi Code 0.x).
-- Read-only enforcement is a prompt-level contract — 0.x cannot exclude tools headlessly.
+- Runs under the broker's `--role explore`: the read-only role prompt in `${CLAUDE_PLUGIN_ROOT}/roles/explore.md` is composed into the head of the headless prompt.
+- Read-only enforcement is a prompt-level contract — Kimi Code cannot exclude tools headlessly.

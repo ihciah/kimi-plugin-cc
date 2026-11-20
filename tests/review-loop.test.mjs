@@ -9,7 +9,10 @@ import assert from 'node:assert/strict';
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
 import { validateReviewOutput } from '../plugins/kimi/scripts/lib/validate-review.mjs';
 import { loadRolePrompt } from '../plugins/kimi/scripts/lib/roles.mjs';
-import { resolveEffort } from '../plugins/kimi/scripts/lib/kimi-cli.mjs';
+import { resolveEffort as resolveEffortFor } from '../plugins/kimi/scripts/lib/effort.mjs';
+import { kimiProvider } from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
+
+const resolveEffort = (o) => resolveEffortFor({ ...o, provider: kimiProvider });
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(here, '..');
@@ -131,7 +134,7 @@ test('dispatch --continue-session resumes the previous round\'s Kimi session', (
   assert.equal(argv2[argv2.indexOf('--session') + 1], 'session_round1');
   const meta2 = JSON.parse(fs.readFileSync(path.join(data, 'sessions', r2.json.sessionId, 'meta.json'), 'utf-8'));
   assert.equal(meta2.continued_from, r1.json.sessionId);
-  assert.equal(meta2.continued_kimi_session, true);
+  assert.equal(meta2.continued_agent_session, true);
   assert.equal(meta2.auto_commit_policy, 'off', 'the read-only role never auto-commits by default');
 
   // A session from another repo is never continued.

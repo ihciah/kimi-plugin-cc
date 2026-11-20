@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
-import { invokeKimi, TIMEOUT_EXIT_CODE } from '../plugins/kimi/scripts/lib/kimi.mjs';
+import { invokeAgent, TIMEOUT_EXIT_CODE } from '../plugins/kimi/scripts/lib/agent.mjs';
 import { estimateTranscriptCostUsd } from '../plugins/kimi/scripts/lib/telemetry.mjs';
 
 test('estimateTranscriptCostUsd converts bytes to USD at the output rate', () => {
@@ -32,7 +32,7 @@ test('--max-cost kills a runaway crank with reason max-cost', async () => {
   process.env.PATH = `${binDir}:${prevPath}`;
 
   try {
-    const result = await invokeKimi({
+    const result = await invokeAgent({
       prompt: 'burn budget',
       sessionId: 'maxcost-1',
       cwd: tmpPlugin,

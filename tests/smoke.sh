@@ -31,8 +31,10 @@ echo '{"role":"meta","type":"session.resume_hint","session_id":"session_smoke"}'
 SHIM
   chmod +x "${FAKE_BIN}/kimi"
   export KIMI_CLI_BIN="${FAKE_BIN}/kimi"
+  export CODEX_CLI_BIN="${PLUGIN_DIR}/tests/fixtures/fake-codex.mjs"
   export KIMI_NOTIFY_CMD=true
   echo "Using fake kimi: ${KIMI_CLI_BIN}"
+  echo "Using fake codex: ${CODEX_CLI_BIN}"
 fi
 
 # Cleanup trap
@@ -185,6 +187,37 @@ for s in kimi-cli-runtime kimi-result-handling; do
     exit 1
   fi
 done
+
+# --- Test 10: codex provider (same pipeline, --provider codex) ---
+echo "--- Test 10: codex provider ---"
+if [[ -n "$FAKE_BIN" ]] || command -v "${CODEX_CLI_BIN:-codex}" >/dev/null 2>&1; then
+  RESULT10="$(printf 'List all files in the current directory' | $BROKER --provider codex dispatch --prompt-file - --role explore --mode explore 2>&1)" || true
+  EXIT10="$(echo "$RESULT10" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("exitCode",""))' 2>/dev/null || true)"
+  if [[ "$EXIT10" != "0" ]]; then
+    echo "FAIL: codex explore dispatch"
+    echo "$RESULT10"
+    exit 1
+  fi
+  CODEX_LATEST="$($BROKER --provider codex latest-session | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["session_id"] or "")')"
+  if [[ -z "$CODEX_LATEST" || "$CODEX_LATEST" == "$($BROKER latest-session | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["session_id"] or "")')" ]]; then
+    echo "FAIL: codex must track its own latest session"
+    exit 1
+  fi
+  $BROKER --provider codex result >/dev/null
+  echo "codex provider OK"
+else
+  echo "SKIP: no codex binary (set KIMI_SMOKE_FAKE=1 or install @openai/codex)"
+fi
+
+# --- Test 11: codex plugin layout ---
+echo "--- Test 11: codex plugin layout ---"
+for p in .claude-plugin/plugin.json hooks/hooks.json scripts/broker.mjs roles/explore.md prompts/review.md commands/review.md; do
+  if [[ ! -e "${PLUGIN_DIR}/plugins/codex/${p}" ]]; then
+    echo "FAIL: plugins/codex/${p} missing"
+    exit 1
+  fi
+done
+echo "codex plugin layout OK"
 
 echo ""
 echo "==================================="

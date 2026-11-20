@@ -4,6 +4,7 @@ description: Check for plugin updates and install the latest version.
 argument-hint: [--check-only]
 allowed-tools: [Bash, Read]
 ---
+<!-- Generated from templates/commands/update.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:update
 

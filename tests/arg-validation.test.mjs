@@ -124,11 +124,19 @@ test('unknown flag exits 1 with an actionable message and a suggestion', async (
   assert.match(r.stderr, /Valid flags: --session-id/);
 });
 
-test('unknown flag on a flagless command lists (none)', async () => {
+test('unknown flag on a command without own flags lists only the global ones', async () => {
   const r = await runBroker(['check-update', '--wat']);
   assert.equal(r.code, 1);
   assert.match(r.stderr, /Unknown flag --wat for "check-update"/);
-  assert.match(r.stderr, /Valid flags: \(none\)/);
+  assert.match(r.stderr, /Valid flags: --provider$/m);
+});
+
+test('--provider is accepted by every command and validated', async () => {
+  const bad = await runBroker(['--provider', 'gemini', 'latest-session']);
+  assert.equal(bad.code, 1);
+  assert.match(bad.stderr, /Unknown provider "gemini". Available providers: kimi, codex/);
+  const ok = await runBroker(['latest-session', '--provider', 'codex']);
+  assert.equal(ok.code, 0, ok.stderr);
 });
 
 test('dispatch without --prompt fails with a clear error', async () => {

@@ -9,7 +9,9 @@ import assert from 'node:assert/strict';
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
 import { commitWork, snapshotDirtyPaths } from '../plugins/kimi/scripts/lib/commit.mjs';
 import { fetchAndCompare, branchCacheName } from '../plugins/kimi/scripts/lib/git.mjs';
-import { invokeKimi, watchSession, summarizeTranscript } from '../plugins/kimi/scripts/lib/kimi.mjs';
+import { invokeAgent, watchSession } from '../plugins/kimi/scripts/lib/agent.mjs';
+import { summarizeTranscript } from '../plugins/kimi/scripts/lib/transcript.mjs';
+import { kimiProvider } from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
 import { saveCheckpoint, restoreCheckpoint, listCheckpoints } from '../plugins/kimi/scripts/lib/checkpoint.mjs';
 import { startBackground, cancelSession } from '../plugins/kimi/scripts/lib/job-control.mjs';
 import { buildGraph } from '../plugins/kimi/scripts/lib/orchestrate.mjs';
@@ -194,7 +196,7 @@ test('#4 watchSession ends after CJK/emoji output (byte offsets, not char counts
 // #5 KIMI_CLI_BIN is honored by the spawn path  /  #11 large prompts
 // ------------------------------------------------------------------
 
-test('#5/#11 invokeKimi spawns KIMI_CLI_BIN and moves oversized prompts to prompt.md', async (t) => {
+test('#5/#11 invokeAgent spawns KIMI_CLI_BIN and moves oversized prompts to prompt.md', async (t) => {
   const tmp = makeTempDir();
   const bin = makeTempDir();
   withEnv(t, 'KIMI_PLUGIN_DATA', tmp);
@@ -203,13 +205,13 @@ test('#5/#11 invokeKimi spawns KIMI_CLI_BIN and moves oversized prompts to promp
   const argvLog = path.join(tmp, 'argv.txt');
   withEnv(t, 'KIMI_CLI_BIN', shim(bin, 'my-kimi', `printf '%s\\n' "$@" > '${argvLog}'\necho '{"role":"assistant","content":"ok"}'`));
 
-  const small = await invokeKimi({ prompt: 'short prompt', sessionId: 'p-small', cwd: tmp });
+  const small = await invokeAgent({ prompt: 'short prompt', sessionId: 'p-small', cwd: tmp });
   assert.equal(small.exitCode, 0, 'the KIMI_CLI_BIN shim (not `kimi` on PATH) must run');
   assert.equal(small.promptFile, null);
   assert.match(fs.readFileSync(argvLog, 'utf-8'), /short prompt/);
 
   const big = 'x'.repeat(1000) + ' — 中文 tail';
-  const r = await invokeKimi({ prompt: big, sessionId: 'p-big', cwd: tmp });
+  const r = await invokeAgent({ prompt: big, sessionId: 'p-big', cwd: tmp });
   assert.equal(r.exitCode, 0);
   assert.ok(r.promptFile && r.promptFile.endsWith('prompt.md'));
   assert.equal(fs.readFileSync(r.promptFile, 'utf-8'), `${big}\n\n<!-- kimi-plugin-cc session p-big -->`);
@@ -352,7 +354,7 @@ test('#12 .env allowlist accepts keys and tuning knobs, rejects command/path var
   for (const ok of ['TAVILY_API_KEY', 'EXA_API_KEY', 'KIMI_IDLE_TIMEOUT_MS', 'KIMI_CTX_CAP_DOCS_BYTES', 'KIMI_COST_PER_1M_INPUT', 'KIMI_REVIEW_GATE_MODEL']) {
     assert.equal(envKeyAllowed(ok), true, ok);
   }
-  for (const bad of ['KIMI_NOTIFY_CMD', 'CODEX_CMD', 'KIMI_CLI_BIN', 'KIMI_PLUGIN_DATA', 'KIMI_CODE_HOME', 'NODE_OPTIONS', 'GIT_SSH_COMMAND', 'DYLD_INSERT_LIBRARIES', 'PATH']) {
+  for (const bad of ['KIMI_NOTIFY_CMD', 'CODEX_CMD', 'KIMI_CLI_BIN', 'CODEX_CLI_BIN', 'CODEX_HOME', 'KIMI_PLUGIN_DATA', 'KIMI_CODE_HOME', 'NODE_OPTIONS', 'GIT_SSH_COMMAND', 'DYLD_INSERT_LIBRARIES', 'PATH']) {
     assert.equal(envKeyAllowed(bad), false, bad);
   }
 });
@@ -444,7 +446,7 @@ test('#16 summarizeTranscript returns the final message and kimi session id in o
     '{"role":"assistant","content":"final"}',
     '{"role":"meta","type":"session.resume_hint","session_id":"session_1"}',
   ].join('\n'));
-  assert.deepEqual(await summarizeTranscript(f), { finalMessage: 'final', kimiSessionId: 'session_1' });
+  assert.deepEqual(await summarizeTranscript(f, kimiProvider), { finalMessage: 'final', agentSessionId: 'session_1' });
 });
 
 test('#17 cancelling a session with no live process does not sleep a fixed second', async (t) => {

@@ -4,6 +4,7 @@ description: Run an adversarial review that questions design decisions, trade-of
 argument-hint: [--base <ref>] [--background] [focus text]
 allowed-tools: [Bash, Read, Task]
 ---
+<!-- Generated from templates/commands/challenge.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:challenge
 

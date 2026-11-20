@@ -4,6 +4,7 @@ description: Dispatch the single highest-priority ready task whose dependencies 
 argument-hint: [--force-dispatch] [--skip-preflight] [--model <model>]
 allowed-tools: [Bash, Read, Write, Edit, Task]
 ---
+<!-- Generated from templates/commands/crank-next.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:crank-next
 
@@ -21,7 +22,10 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 
 1. **Scan `tasks/` for specs with `status: ready`**
 2. **Select highest priority (P0 > P1 > P2)** whose `depends_on` are all completed
-3. **Dispatch via broker** with preflight + origin-state gates
+3. **Dispatch via broker** with preflight + origin-state gates (steps 1–3 are one call):
+   ```
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" next [--tasks-dir <dir>] [--force-dispatch] [--skip-preflight] [--model <model>]")
+   ```
 4. **Return session ID** and task summary
 
 ## Notes

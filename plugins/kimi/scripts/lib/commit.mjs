@@ -1,6 +1,7 @@
 import { mkdir, rm, rmdir, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { git } from './exec.mjs';
+import { providerOf, agentSessionIdOf } from './providers/index.mjs';
 
 /**
  * Resolve whether a session's work should be committed, per its auto_commit_policy.
@@ -162,15 +163,17 @@ export function commitMessage(sessionId, meta = {}) {
   const id8 = sessionId.slice(0, 8);
   const title = String(meta.title || '').replace(/\s+/g, ' ').trim();
   const head = title ? (title.length > 64 ? `${title.slice(0, 61)}...` : title) : `session ${id8}`;
-  const subject = meta.tag ? `${meta.tag}: ${head}` : `kimi: ${head}`;
-  const body = [`Kimi plugin session: ${sessionId}`];
-  if (meta.kimi_session_id) body.push(`Kimi Code session: ${meta.kimi_session_id}`);
+  const provider = providerOf(meta);
+  const subject = meta.tag ? `${meta.tag}: ${head}` : `${provider.name}: ${head}`;
+  const body = [`kimi-plugin-cc session: ${sessionId}`];
+  const agentSessionId = agentSessionIdOf(meta);
+  if (agentSessionId) body.push(`${provider.displayName} session: ${agentSessionId}`);
   if (meta.task_path) body.push(`Task: ${meta.task_path}`);
   return `${subject}\n\n${body.join('\n')}`;
 }
 
 /**
- * Durably commit the working-tree changes a Kimi session produced.
+ * Durably commit the working-tree changes an agent session produced.
  *
  * Honors meta.auto_commit_policy. Only the session's own changes are
  * committed (see sessionChanges); the user's pre-existing work — including

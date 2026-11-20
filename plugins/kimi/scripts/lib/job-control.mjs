@@ -9,6 +9,7 @@ import { updateMeta, readMeta, TERMINAL_STATUSES } from './state.mjs';
 import { signalGroup } from './kill.mjs';
 import { getSessionsDir, getSessionDir } from './paths.mjs';
 import { saveCheckpoint } from './checkpoint.mjs';
+import { AGENT_PID_FILE } from './agent.mjs';
 
 export { getSessionsDir } from './paths.mjs';
 export { listCheckpoints, restoreCheckpoint } from './checkpoint.mjs';
@@ -24,7 +25,7 @@ export { startBackground } from './dispatch.mjs';
  *
  * stdio goes to a FILE (supervisor.log) — never pipes back to this process
  * (the caller would become an accidental supervisor, and its death would
- * orphan the session) and never into output.jsonl (which belongs to kimi:
+ * orphan the session) and never into output.jsonl (which belongs to the agent:
  * stray supervisor output would corrupt the transcript).
  *
  * The pid file records "<supervisorPid> <epoch_ms>" — reconciliation
@@ -33,9 +34,10 @@ export { startBackground } from './dispatch.mjs';
  * @param {object} opts
  * @param {string} opts.sessionId
  * @param {string} opts.repoPath
+ * @param {string} [opts.provider] - whose latest-session pointer to update
  * @returns {Promise<{sessionId: string, status: 'started', pid: number}>}
  */
-export async function spawnSupervisor({ sessionId, repoPath }) {
+export async function spawnSupervisor({ sessionId, repoPath, provider }) {
   const sessDir = getSessionDir(sessionId);
   await mkdir(sessDir, { recursive: true });
 
@@ -56,7 +58,7 @@ export async function spawnSupervisor({ sessionId, repoPath }) {
   }
 
   await writeFile(path.join(sessDir, 'pid'), `${child.pid} ${Date.now()}`);
-  if (repoPath) await writeRepoSession(repoPath, sessionId);
+  if (repoPath) await writeRepoSession(repoPath, sessionId, provider);
   return { sessionId, status: 'started', pid: child.pid };
 }
 
@@ -105,11 +107,12 @@ export async function cancelSession(sessionId, { graceMs = 2000 } = {}) {
     }
   }
 
-  // Two pids: kimi.pid (the crank, a process-group leader) and pid (the
-  // detached supervisor; legacy sessions hold the crank here). Kill every
-  // group — group-first so tool subprocesses die with their leader.
+  // The crank's pid (agent.pid; kimi.pid in older sessions — a process-group
+  // leader) and pid (the detached supervisor; legacy sessions hold the crank
+  // here). Kill every group — group-first so tool subprocesses die with
+  // their leader.
   const pids = [];
-  for (const f of ['kimi.pid', 'pid']) {
+  for (const f of [AGENT_PID_FILE, 'kimi.pid', 'pid']) {
     const pid = await readPid(path.join(sessDir, f));
     if (pid) pids.push(pid);
   }

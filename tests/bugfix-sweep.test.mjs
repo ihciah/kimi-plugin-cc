@@ -69,38 +69,41 @@ test('result reads sessions from KIMI_PLUGIN_DATA, not a hardcoded home path', a
 // 3. codex-bridge verdict parsing
 // ------------------------------------------------------------------
 
-function codexShim(t, body) {
+/** A fake `codex` that answers one `codex exec --json` run with `text`. */
+function codexShim(t, text) {
   const dir = makeTempDir();
   t.after(() => cleanupTempDir(dir));
   const shim = path.join(dir, 'codex-fake');
-  fs.writeFileSync(shim, `#!/usr/bin/env bash\ncat <<'EOF'\n${body}\nEOF\n`);
+  const lines = [
+    { type: 'thread.started', thread_id: 'thread-1' },
+    { type: 'item.completed', item: { id: 'item_0', type: 'agent_message', text } },
+    { type: 'turn.completed', usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 5 } },
+  ].map((l) => JSON.stringify(l)).join('\n');
+  fs.writeFileSync(shim, `#!/usr/bin/env bash\ncat >/dev/null\ncat <<'EOF'\n${lines}\nEOF\n`);
   fs.chmodSync(shim, 0o755);
   return shim;
 }
 
+function withCodexBin(t, bin) {
+  const prev = process.env.CODEX_CLI_BIN;
+  process.env.CODEX_CLI_BIN = bin;
+  t.after(() => {
+    if (prev === undefined) delete process.env.CODEX_CLI_BIN;
+    else process.env.CODEX_CLI_BIN = prev;
+  });
+}
+
 test('codexReview parses APPROVE_COMMIT as a first-class verdict', async (t) => {
-  const prev = process.env.CODEX_CMD;
-  process.env.CODEX_CMD = codexShim(t, 'looks fine\nVERDICT: APPROVE_COMMIT');
-  try {
-    const r = await codexReview('review this');
-    assert.equal(r.verdict, 'APPROVE_COMMIT');
-  } finally {
-    if (prev === undefined) delete process.env.CODEX_CMD;
-    else process.env.CODEX_CMD = prev;
-  }
+  withCodexBin(t, codexShim(t, 'looks fine\nVERDICT: APPROVE_COMMIT'));
+  const r = await codexReview('review this');
+  assert.equal(r.verdict, 'APPROVE_COMMIT');
 });
 
 test('codexReview degrades to SKIP when the binary is missing', async (t) => {
-  const prev = process.env.CODEX_CMD;
-  process.env.CODEX_CMD = '/nonexistent/codex-bin';
-  try {
-    const r = await codexReview('review this');
-    assert.equal(r.verdict, 'SKIP');
-    assert.match(r.reason, /Codex unavailable/);
-  } finally {
-    if (prev === undefined) delete process.env.CODEX_CMD;
-    else process.env.CODEX_CMD = prev;
-  }
+  withCodexBin(t, '/nonexistent/codex-bin');
+  const r = await codexReview('review this');
+  assert.equal(r.verdict, 'SKIP');
+  assert.match(r.reason, /Codex unavailable/);
 });
 
 // ------------------------------------------------------------------

@@ -1,42 +1,45 @@
 #!/usr/bin/env node
-import { spawn } from 'node:child_process';
-import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { isReviewGateEnabled } from './lib/review-gate.mjs';
-import { kimiBin } from './lib/kimi-cli.mjs';
-import { getPluginRoot } from './lib/paths.mjs';
+import { isReviewGateEnabled, gateStateFile, gateCounterDir } from './lib/review-gate.mjs';
+import { getProvider } from './lib/providers/index.mjs';
+import { runOneShot } from './lib/agent.mjs';
 import { timeoutMs } from './lib/timeouts.mjs';
-import { signalGroup } from './lib/kill.mjs';
+import { parseArgs } from './lib/args.mjs';
 
 /**
- * Stop-hook command for the Kimi review gate.
+ * Stop-hook command for the review gate of one provider
+ * (`review-gate.mjs [--provider kimi|codex]`; each plugin's hooks.json
+ * passes its own).
  *
  * Registered statically in hooks/hooks.json; a no-op unless enabled via
- * `broker.mjs review-gate --enable` (state: <plugin data>/review-gate.json).
+ * `broker.mjs [--provider <p>] review-gate --enable` (state: <plugin data>/review-gate*.json).
  *
  * Claude Code invokes this with the Stop event payload on stdin. We take the
- * last assistant message from the transcript, ask Kimi (headless, read-only,
- * low effort) whether it contains a critical issue, and emit a block decision
- * when it does. ANY failure is fail-open (exit 0, no output) — the gate must
- * never deadlock a session.
+ * last assistant message from the transcript, ask the agent (headless,
+ * read-only, low effort) whether it contains a critical issue, and emit a
+ * block decision when it does. ANY failure is fail-open (exit 0, no output)
+ * — the gate must never deadlock a session.
  */
 
-const TIMEOUT_MS = timeoutMs('KIMI_REVIEW_GATE_TIMEOUT_MS');
-const MAX_CONSECUTIVE_BLOCKS = Number(process.env.KIMI_REVIEW_GATE_MAX_BLOCKS || 3);
 const MAX_REVIEW_CHARS = 6000;
 
-// Kimi Code 0.x cannot enforce read-only at the tool level in headless mode,
-// so the constraint is binding on behavior via the prompt (see roles/explore.md).
+// Kimi Code cannot enforce read-only at the tool level in headless mode (Codex
+// runs the gate in its read-only sandbox), so the constraint is also stated
+// in the prompt (see roles/explore.md).
 const READ_ONLY_PREAMBLE = 'You are read-only: do not modify files, run mutating commands, or start subagents. Inspect and report only.';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const PROMPT_FILE = path.join(here, '..', 'prompts', 'review-gate.md');
 
+const provider = getProvider(parseArgs(process.argv.slice(2)).args.provider);
+const env = (name) => process.env[`${provider.envPrefix}_REVIEW_GATE_${name}`];
+
 async function main() {
   // The hook is always registered; the toggle lives in the plugin data dir.
   // Disabled (the default) → exit before reading stdin or spawning anything.
-  if (!(await isReviewGateEnabled())) process.exit(0);
+  if (!(await isReviewGateEnabled(gateStateFile(provider.name)))) process.exit(0);
 
   const payload = JSON.parse(await readStdin());
   // Loop safeguard: never re-fire on a stop this hook itself caused.
@@ -48,25 +51,32 @@ async function main() {
   const gatePrompt = await readFile(PROMPT_FILE, 'utf-8');
   const prompt = `${READ_ONLY_PREAMBLE}\n\n${gatePrompt.trim()}\n\n---\n\nReview the following proposed response:\n\n${responseText.slice(0, MAX_REVIEW_CHARS)}`;
 
-  const finalText = await runKimi(prompt);
+  const { text: finalText } = await runOneShot(provider, prompt, {
+    timeoutMs: timeoutMs('KIMI_REVIEW_GATE_TIMEOUT_MS'),
+    model: env('MODEL'),
+    // Gate calls should be cheap and fast.
+    effort: env('EFFORT') || 'low',
+    cwd: payload.cwd,
+  });
   const verdict = parseVerdict(finalText);
   if (!verdict?.block) {
     await resetBlockCounter(payload.session_id); // any pass clears the streak
     process.exit(0);
   }
 
-  // Circuit breaker: after MAX_CONSECUTIVE_BLOCKS consecutive blocks for the
+  // Circuit breaker: after KIMI_REVIEW_GATE_MAX_BLOCKS (3) consecutive blocks for the
   // same Claude session, allow the stop — a stuck gate must never deadlock.
+  const maxBlocks = Number(process.env.KIMI_REVIEW_GATE_MAX_BLOCKS || 3);
   const blocks = await readBlockCounter(payload.session_id);
-  if (blocks >= MAX_CONSECUTIVE_BLOCKS) {
-    console.error(`Kimi review gate: circuit breaker tripped after ${blocks} consecutive blocks — allowing stop.`);
+  if (blocks >= maxBlocks) {
+    console.error(`${provider.displayName} review gate: circuit breaker tripped after ${blocks} consecutive blocks — allowing stop.`);
     process.exit(0);
   }
   await writeBlockCounter(payload.session_id, blocks + 1);
   // Claude Code Stop-hook decision protocol.
   console.log(JSON.stringify({
     decision: 'block',
-    reason: `Kimi review gate: ${verdict.reason || 'critical issue found'}`,
+    reason: `${provider.displayName} review gate: ${verdict.reason || 'critical issue found'}`,
   }));
   process.exit(0);
 }
@@ -115,9 +125,8 @@ async function lastAssistantText(transcriptPath) {
 
 /** Consecutive-block counter, persisted per Claude session in the plugin data dir. */
 function counterFile(sessionId) {
-  const root = getPluginRoot();
   const key = String(sessionId || 'unknown').replace(/[^a-zA-Z0-9._-]/g, '_');
-  return path.join(root, 'review-gate', `${key}.json`);
+  return path.join(gateCounterDir(provider.name), `${key}.json`);
 }
 
 async function readBlockCounter(sessionId) {
@@ -141,48 +150,6 @@ async function resetBlockCounter(sessionId) {
   try {
     await rm(counterFile(sessionId), { force: true });
   } catch { /* fail-open */ }
-}
-
-function runKimi(prompt) {
-  return new Promise((resolve) => {
-    const args = ['-p', prompt, '--output-format', 'stream-json'];
-    if (process.env.KIMI_REVIEW_GATE_MODEL) args.push('--model', process.env.KIMI_REVIEW_GATE_MODEL);
-    // detached: kimi leads its own process group, so a timeout kills its
-    // tool subprocesses too, not just the CLI.
-    const child = spawn(kimiBin(), args, {
-      detached: true,
-      stdio: ['ignore', 'pipe', 'ignore'],
-      env: {
-        ...process.env,
-        // Gate calls should be cheap and fast; a user-set effort wins.
-        KIMI_MODEL_THINKING_EFFORT: process.env.KIMI_MODEL_THINKING_EFFORT || 'low',
-      },
-    });
-    let out = '';
-    const timer = setTimeout(() => {
-      signalGroup(child.pid, 'SIGTERM');
-      setTimeout(() => signalGroup(child.pid, 'SIGKILL'), 2000).unref();
-      resolve('');
-    }, TIMEOUT_MS);
-    child.stdout.on('data', (d) => { out += d; });
-    child.on('close', () => {
-      clearTimeout(timer);
-      // Last assistant message in the JSONL stream is the gate's answer.
-      let finalText = '';
-      for (const line of out.split('\n')) {
-        if (!line.trim()) continue;
-        try {
-          const obj = JSON.parse(line);
-          if (obj.role === 'assistant' && typeof obj.content === 'string') finalText = obj.content;
-        } catch { /* skip */ }
-      }
-      resolve(finalText);
-    });
-    child.on('error', () => {
-      clearTimeout(timer);
-      resolve('');
-    });
-  });
 }
 
 function parseVerdict(text) {

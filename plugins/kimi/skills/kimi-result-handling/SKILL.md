@@ -31,6 +31,6 @@ Each line is a separate JSON object:
 
 ## Error handling
 
-- Empty output → check `kimi.log` for stderr.
+- Empty output → check `agent.log` (stderr) in the session dir.
 - Malformed JSONL → skip bad lines, report count.
 - Exit code 75 → retry with exponential backoff.

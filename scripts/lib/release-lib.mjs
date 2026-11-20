@@ -7,7 +7,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 
 // ------------------------------------------------------------------
-// Version sync — the four version-bearing files
+// Version sync — every version-bearing file
 // ------------------------------------------------------------------
 
 export const VERSION_FILE_SPECS = [
@@ -22,11 +22,16 @@ export const VERSION_FILE_SPECS = [
     setVersion: (json, v) => { json.version = v; },
   },
   {
+    rel: 'plugins/codex/.claude-plugin/plugin.json',
+    getVersions: (json) => [json.version],
+    setVersion: (json, v) => { json.version = v; },
+  },
+  {
     rel: '.claude-plugin/marketplace.json',
-    getVersions: (json) => [json.metadata?.version, json.plugins?.[0]?.version],
+    getVersions: (json) => [json.metadata?.version, ...(json.plugins || []).map((p) => p.version)],
     setVersion: (json, v) => {
       if (json.metadata) json.metadata.version = v;
-      if (json.plugins?.[0]) json.plugins[0].version = v;
+      for (const p of json.plugins || []) p.version = v;
     },
   },
   {
@@ -53,7 +58,7 @@ export async function readVersionFiles(root) {
 /**
  * Compare every version field against the reference (package.json, the first
  * spec). Returns a list of { rel, version, reference } for each drifted
- * field — empty when all four files agree.
+ * field — empty when all files agree.
  */
 export function findVersionDrift(versionFiles) {
   const reference = versionFiles[0].versions[0];

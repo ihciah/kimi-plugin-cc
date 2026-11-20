@@ -4,6 +4,7 @@ description: Run a read-only adversarial bug-hunting review of uncommitted chang
 argument-hint: [--base <ref>] [--background]
 allowed-tools: [Bash, Read, Task]
 ---
+<!-- Generated from templates/commands/review.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:review
 

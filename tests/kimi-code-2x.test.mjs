@@ -6,7 +6,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
-import { discoverKimiSessionId, invokeKimi } from '../plugins/kimi/scripts/lib/kimi.mjs';
+import { invokeAgent } from '../plugins/kimi/scripts/lib/agent.mjs';
+import { discoverKimiSessionId } from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
 import { parseTelemetry, classifyShellCommand } from '../plugins/kimi/scripts/lib/telemetry.mjs';
 import { commitMessage } from '../plugins/kimi/scripts/lib/commit.mjs';
 import { sessionTitle } from '../plugins/kimi/scripts/lib/dispatch.mjs';
@@ -74,9 +75,9 @@ test('a killed crank still reports the Kimi session id discovered while it ran',
   withEnv(t, 'KIMI_CLI_BIN', fakeKimiCode(bin, sessions, 'while true; do echo \'{"role":"assistant","content":"tick"}\'; sleep 0.2; done'));
 
   const found = [];
-  const r = await invokeKimi({ prompt: 'p', sessionId: 'killed-1', cwd: home, onKimiSession: (id) => found.push(id) });
+  const r = await invokeAgent({ prompt: 'p', sessionId: 'killed-1', cwd: home, onAgentSession: (id) => found.push(id) });
   assert.equal(r.timedOut, true);
-  assert.equal(r.kimiSessionId, 'session_killed', 'resumable even though no resume hint was printed');
+  assert.equal(r.agentSessionId, 'session_killed', 'resumable even though no resume hint was printed');
   assert.deepEqual(found, ['session_killed']);
 });
 
@@ -115,7 +116,7 @@ test('commit messages are readable and traceable', () => {
   const msg = commitMessage('7f396a33-89b4-4cdc-bd0f-d9ad77d24b1c', { title: 'Add subtract function with tests', kimi_session_id: 'session_x', task_path: '/t/T-1.md' });
   const [subject, , ...body] = msg.split('\n');
   assert.equal(subject, 'kimi: Add subtract function with tests');
-  assert.ok(body.includes('Kimi plugin session: 7f396a33-89b4-4cdc-bd0f-d9ad77d24b1c'));
+  assert.ok(body.includes('kimi-plugin-cc session: 7f396a33-89b4-4cdc-bd0f-d9ad77d24b1c'));
   assert.ok(body.includes('Kimi Code session: session_x'));
   assert.equal(commitMessage('abcdef12-0000', { tag: 'pilot' }).split('\n')[0], 'pilot: session abcdef12');
   assert.ok(commitMessage('x'.repeat(8), { title: 'y'.repeat(200) }).split('\n')[0].length <= 72);

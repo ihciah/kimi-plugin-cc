@@ -37,7 +37,7 @@ test('getSessionsDir falls back to HOME when env unset', (t) => {
   assert.ok(dir.endsWith('sessions'));
 });
 
-test('startBackground writes meta.json and kimi.pid file', async () => {
+test('startBackground writes meta.json and agent.pid file', async () => {
   const tmp = makeTempDir();
   const prevEnv = process.env.KIMI_PLUGIN_DATA;
   process.env.KIMI_PLUGIN_DATA = tmp;
@@ -74,9 +74,9 @@ test('startBackground writes meta.json and kimi.pid file', async () => {
     assert.equal(meta.status, 'running');
     assert.equal(meta.mode, 'crank');
 
-    // The crank's own pid lives in kimi.pid; the session's main `pid` file
+    // The crank's own pid lives in agent.pid; the session's main `pid` file
     // belongs to the detached supervisor (written by spawnSupervisor).
-    const pidPath = path.join(tmp, 'sessions', 'test-sess-1', 'kimi.pid');
+    const pidPath = path.join(tmp, 'sessions', 'test-sess-1', 'agent.pid');
     assert.equal(fs.existsSync(pidPath), true);
     assert.equal(fs.readFileSync(pidPath, 'utf-8').trim(), '12345');
   } finally {

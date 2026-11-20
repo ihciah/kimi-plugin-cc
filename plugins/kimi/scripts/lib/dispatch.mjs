@@ -1,7 +1,7 @@
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { invokeKimi } from './kimi.mjs';
+import { invokeAgent, AGENT_PID_FILE } from './agent.mjs';
 import { getWorkingDiff, fetchAndCompare } from './git.mjs';
 import { git } from './exec.mjs';
 import { flag } from './flags.mjs';
@@ -24,7 +24,8 @@ import { searchPatterns } from './patterns.mjs';
 import { captureBaseline, checkForChanges } from './monitor.mjs';
 import { validateWithRetry } from './validate-review.mjs';
 import { notifyCompletion } from './notify.mjs';
-import { assertSupportedCli, resolveEffort } from './kimi-cli.mjs';
+import { resolveEffort } from './effort.mjs';
+import { getProvider, providerOf, agentSessionIdOf } from './providers/index.mjs';
 import { loadRolePrompt, composePrompt } from './roles.mjs';
 
 /**
@@ -43,7 +44,7 @@ import { loadRolePrompt, composePrompt } from './roles.mjs';
  * calls the SAME runCrank — so both modes behave identically.
  */
 
-// Env var that controls each watchdog — surfaced in meta so /kimi:status
+// Env var that controls each watchdog — surfaced in meta so status
 // tells the operator which knob to turn, not just "timed out".
 const TIMEOUT_TUNING = {
   idle: 'KIMI_IDLE_TIMEOUT_MS',
@@ -162,8 +163,9 @@ async function assemblePrompt({ prompt, repoPath, touchesPaths, taskSpec, o }) {
  * @returns {Promise<object>} JSON-able result with an `exitCode` for the broker
  */
 export async function runDispatch(opts) {
+  const provider = getProvider(opts.provider);
   // Fail fast on an unsupported/missing CLI before any state is written.
-  await assertSupportedCli();
+  await provider.assertSupported();
   await initSessionDir();
   const repoPath = await findRepoRoot();
   await ensureKimiExcluded(repoPath);
@@ -198,6 +200,7 @@ export async function runDispatch(opts) {
     explicit: opts.effort,
     mode: o.mode,
     off: opts.effort_default === 'off' || process.env.KIMI_EFFORT_DEFAULTS === 'off',
+    provider,
   });
   const touchesPaths = typeof opts.touches_paths === 'string'
     ? opts.touches_paths.split(',').map((s) => s.trim()).filter(Boolean) : [];
@@ -213,6 +216,7 @@ export async function runDispatch(opts) {
   // catch handler always has a file to merge into.
   await writeMeta(sessionId, {
     session_id: sessionId,
+    provider: provider.name,
     role: o.role,
     effort,
     effort_source: effortSource,
@@ -240,11 +244,12 @@ export async function runDispatch(opts) {
   };
 
   try {
-    // --resume: native Kimi Code 0.x `--session <id>` continues the real
-    // Kimi session; the cancelled run's checkpoint is re-applied first.
+    // --resume: continue the latest session of this provider natively
+    // (kimi --session / codex exec resume); the cancelled run's checkpoint
+    // is re-applied first.
     let resumeSessionId = '';
     if (o.resume) {
-      const latest = await readRepoSession(repoPath);
+      const latest = await readRepoSession(repoPath, provider.name);
       if (latest) {
         if (!o.forceResume) {
           const cp = (await listCheckpoints(repoPath)).find((c) => c.session_id === latest);
@@ -260,34 +265,38 @@ export async function runDispatch(opts) {
             await updateMeta(sessionId, { pre_dirty_paths: preDirty, resumed_checkpoint: latest });
           }
         }
-        let kimiSessionId = '';
+        let agentSessionId = '';
         try {
-          kimiSessionId = (await readMeta(latest)).kimi_session_id || '';
+          agentSessionId = agentSessionIdOf(await readMeta(latest));
         } catch { /* meta unreadable — treated as missing */ }
-        if (!kimiSessionId) {
-          const error = `Latest session ${latest} has no recorded Kimi session id (it predates native resume). Start a fresh crank instead of --resume.`;
+        if (!agentSessionId) {
+          const error = `Latest session ${latest} has no recorded ${provider.displayName} session id. Start a fresh crank instead of --resume.`;
           return stop('failed', 'resume-unavailable', 1, { error, meta: { error } }, null);
         }
-        resumeSessionId = kimiSessionId;
+        resumeSessionId = agentSessionId;
       }
     }
 
-    // --continue-session <broker id>: continue THAT run's Kimi session (e.g.
-    // the previous review-loop round) so Kimi keeps what it already read.
-    // Same repo only; without a recorded Kimi session id it runs fresh.
+    // --continue-session <broker id>: continue THAT run's native session
+    // (e.g. the previous review-loop round) so the agent keeps what it
+    // already read. Same repo and provider only; otherwise it runs fresh.
     if (opts.continue_session && opts.continue_session !== true) {
       const prevId = String(opts.continue_session);
       let prev = null;
       try {
         prev = await readMeta(prevId);
       } catch { /* unknown session */ }
-      if (prev && prev.repo_path === repoPath && prev.kimi_session_id) {
-        resumeSessionId = prev.kimi_session_id;
+      const prevProvider = providerOf(prev).name;
+      if (prev && prev.repo_path === repoPath && prevProvider === provider.name && agentSessionIdOf(prev)) {
+        resumeSessionId = agentSessionIdOf(prev);
       } else {
-        const why = !prev ? 'unknown session' : prev.repo_path !== repoPath ? 'belongs to another repo' : 'no Kimi session id recorded';
-        await warn('broker', `--continue-session ${prevId}: ${why} — starting a fresh Kimi session`, 'info', repoPath);
+        const why = !prev ? 'unknown session'
+          : prev.repo_path !== repoPath ? 'belongs to another repo'
+            : prevProvider !== provider.name ? `was run by ${prevProvider}`
+              : `no ${provider.displayName} session id recorded`;
+        await warn('broker', `--continue-session ${prevId}: ${why} — starting a fresh ${provider.displayName} session`, 'info', repoPath);
       }
-      await updateMeta(sessionId, { continued_from: prevId, continued_kimi_session: !!resumeSessionId });
+      await updateMeta(sessionId, { continued_from: prevId, continued_agent_session: !!resumeSessionId });
     }
 
     const head = await git(['rev-parse', 'HEAD'], repoPath);
@@ -328,6 +337,7 @@ export async function runDispatch(opts) {
         const review = await codexReview(buildPlanReviewPrompt(taskSpec, ''), {
           outputDir: path.join(repoPath, '.kimi', 'state'),
           taskId: sessionId,
+          cwd: repoPath,
         });
         if (review.verdict === 'CONCERN' || review.verdict === 'DIFFERENT_APPROACH') {
           return stop('paused', 'plan-review', 4, { verdict: review.verdict, detail: review.reason, meta: { verdict: review.verdict } });
@@ -349,8 +359,10 @@ export async function runDispatch(opts) {
     await setTask('in-progress');
 
     const ctx = {
+      provider: provider.name,
       sessionId,
       repoPath,
+      role: o.role,
       prompt: finalPrompt,
       model: o.model,
       effort,
@@ -368,7 +380,7 @@ export async function runDispatch(opts) {
     await updateMeta(sessionId, ctxToMeta(ctx));
 
     if (o.background) {
-      const result = await spawnSupervisor({ sessionId, repoPath });
+      const result = await spawnSupervisor({ sessionId, repoPath, provider: provider.name });
       return { ...result, session_id: sessionId, exitCode: 0 };
     }
     return await runCrank(ctx);
@@ -396,8 +408,10 @@ function ctxToMeta(ctx) {
 
 export function ctxFromMeta(meta) {
   return {
+    provider: providerOf(meta).name,
     sessionId: meta.session_id,
     repoPath: meta.repo_path,
+    role: meta.role || '',
     prompt: meta.prompt,
     model: meta.model || '',
     effort: meta.effort || '',
@@ -421,37 +435,49 @@ async function isCancelled(sessionId) {
 }
 
 /**
+ * Whether a crank must not write: read-only roles and planning. Providers
+ * with a sandbox (Codex) enforce it; for the others it is the role's prompt
+ * contract.
+ */
+export function isReadOnlyRun({ role, mode }) {
+  return role === 'explore' || mode === 'plan';
+}
+
+/**
  * Run the crank and every post-run step. Shared by foreground dispatch and
  * the background supervisor.
  *
  * @param {object} ctx - see runDispatch / ctxFromMeta
  * @param {object} [hooks]
- * @param {Function} [hooks.spawnFn] - test injection for the kimi spawn
- * @param {Function} [hooks.onSpawn] - receives each kimi pid (background writes kimi.pid)
+ * @param {Function} [hooks.spawnFn] - test injection for the agent spawn
+ * @param {Function} [hooks.onSpawn] - receives each agent pid (background writes agent.pid)
  * @param {boolean} [hooks.notify] - desktop notification on completion
  */
 export async function runCrank(ctx, hooks = {}) {
   const { sessionId, repoPath, mode } = ctx;
+  const provider = getProvider(ctx.provider);
   const setTask = taskStatusSetter(ctx.taskPath, repoPath);
-  const invoke = (prompt, resumeSessionId, appendFirst = false) => invokeKimi({
+  const invoke = (prompt, resumeSessionId, appendFirst = false) => invokeAgent({
+    provider,
     prompt,
     model: ctx.model,
     sessionId,
     cwd: repoPath,
     resumeSessionId,
     effort: ctx.effort,
+    readOnly: isReadOnlyRun(ctx),
     maxCostUsd: ctx.maxCostUsd,
     spawnFn: hooks.spawnFn,
     onSpawn: hooks.onSpawn,
-    // Record the Kimi session id as soon as it is known — a cancelled or
+    // Record the native session id as soon as it is known — a cancelled or
     // killed crank stays resumable with --resume.
-    onKimiSession: (id) => updateMeta(sessionId, { kimi_session_id: id }),
+    onAgentSession: (id) => updateMeta(sessionId, { agent_session_id: id }),
     appendFirst,
   });
 
   try {
     let result = await invoke(ctx.prompt, ctx.resumeSessionId);
-    if (result.kimiSessionId) await updateMeta(sessionId, { kimi_session_id: result.kimiSessionId });
+    if (result.agentSessionId) await updateMeta(sessionId, { agent_session_id: result.agentSessionId });
 
     // Structured review/challenge output is schema-validated: one correction
     // retry (same cost cap, transcript appended), then a flagged pass-through.
@@ -469,8 +495,8 @@ export async function runCrank(ctx, hooks = {}) {
         result = { ...retryResult, retries: (result.retries || 0) + (retryResult.retries || 0) };
       } else if (outcome.retried) {
         if (outcome.validation.ok) {
-          if (outcome.result.kimiSessionId) {
-            await updateMeta(sessionId, { kimi_session_id: outcome.result.kimiSessionId });
+          if (outcome.result.agentSessionId) {
+            await updateMeta(sessionId, { agent_session_id: outcome.result.agentSessionId });
           }
           await updateMeta(sessionId, { validation_retried: true });
           result = outcome.result;
@@ -492,11 +518,11 @@ export async function runCrank(ctx, hooks = {}) {
         hint: `${kind} limit hit — raise ${TIMEOUT_TUNING[kind] || 'KIMI_DISPATCH_TIMEOUT_MS'} to allow longer cranks`,
       });
       await setTask('failed');
-      await writeRepoSession(repoPath, sessionId);
+      await writeRepoSession(repoPath, sessionId, provider.name);
       return { ...result, status: 'failed', reason, committed: false, exitCode: 6 };
     }
 
-    // Cancelled while running (cancel killed kimi and wrote 'cancelled'):
+    // Cancelled while running (cancel killed the agent and wrote 'cancelled'):
     // never overwrite that outcome or commit the interrupted work.
     if (await isCancelled(sessionId)) {
       return { ...result, status: 'cancelled', committed: false, exitCode: 1 };
@@ -507,7 +533,7 @@ export async function runCrank(ctx, hooks = {}) {
       status: finalStatus,
       exit_code: result.exitCode,
       finished_at: now(),
-      // A non-zero exit carries the stderr tail so /kimi:status shows a real
+      // A non-zero exit carries the stderr tail so status shows a real
       // diagnostic instead of a bare "failed".
       ...(result.exitCode !== 0 && result.stderrTail ? { error: result.stderrTail } : {}),
     };
@@ -523,7 +549,7 @@ export async function runCrank(ctx, hooks = {}) {
           if (!validation.valid) {
             await updateMeta(sessionId, { ...terminal, api_validation_concerns: validation.concerns, committed: false });
             await setTask('failed');
-            await writeRepoSession(repoPath, sessionId);
+            await writeRepoSession(repoPath, sessionId, provider.name);
             return { ...result, status: 'paused', reason: 'api-validation', api_validation: validation.concerns, committed: false, exitCode: 4 };
           }
         }
@@ -536,12 +562,12 @@ export async function runCrank(ctx, hooks = {}) {
     if (ctx.diffReview && postDiff.trim()) {
       try {
         const review = await codexReview(buildDiffReviewPrompt(postDiff, sessionId), {
-          outputDir: path.join(repoPath, '.kimi', 'state'), taskId: sessionId,
+          outputDir: path.join(repoPath, '.kimi', 'state'), taskId: sessionId, cwd: repoPath,
         });
         if (review.verdict === 'REVISE' || review.verdict === 'REJECT') {
           await updateMeta(sessionId, { ...terminal, diff_review_verdict: review.verdict, committed: false });
           await setTask('failed');
-          await writeRepoSession(repoPath, sessionId);
+          await writeRepoSession(repoPath, sessionId, provider.name);
           return { ...result, status: 'paused', reason: 'diff-review', diff_review: review.verdict, committed: false, exitCode: 4 };
         }
       } catch (e) {
@@ -564,7 +590,7 @@ export async function runCrank(ctx, hooks = {}) {
     await updateMeta(sessionId, terminal);
     await setTask(finalStatus);
 
-    // Durably commit Kimi's work per auto_commit_policy. Reaching here means
+    // Durably commit the agent's work per auto_commit_policy. Reaching here means
     // no review/validation gate fired, so the diff is clean to commit.
     try {
       const m = await readMeta(sessionId);
@@ -577,8 +603,8 @@ export async function runCrank(ctx, hooks = {}) {
       await warn('commit', e, 'warning', repoPath);
     }
 
-    await writeRepoSession(repoPath, sessionId);
-    return { ...result, kimi_exit_code: result.exitCode, status: finalStatus, exitCode: 0 };
+    await writeRepoSession(repoPath, sessionId, provider.name);
+    return { ...result, agent_exit_code: result.exitCode, status: finalStatus, exitCode: 0 };
   } catch (err) {
     try {
       await safeUpdateMeta(sessionId, { status: 'failed', error: err.message, finished_at: now() });
@@ -595,15 +621,15 @@ export async function runCrank(ctx, hooks = {}) {
     if (hooks.notify) {
       try {
         const done = await readMeta(sessionId);
-        await notifyCompletion(`kimi ${done.mode || 'crank'} ${done.status}`, `${sessionId.slice(0, 8)} — ${done.repo_path || ''}`);
+        await notifyCompletion(`${provider.name} ${done.mode || 'crank'} ${done.status}`, `${sessionId.slice(0, 8)} — ${done.repo_path || ''}`);
       } catch { /* notify must never fail the crank */ }
     }
   }
 }
 
-/** kimi.pid records the crank's own pid; the session's `pid` file is the supervisor's. */
-function kimiPidWriter(sessionId) {
-  return (pid) => writeFile(path.join(getSessionDir(sessionId), 'kimi.pid'), String(pid));
+/** agent.pid records the crank's own pid; the session's `pid` file is the supervisor's. */
+function agentPidWriter(sessionId) {
+  return (pid) => writeFile(path.join(getSessionDir(sessionId), AGENT_PID_FILE), String(pid));
 }
 
 /**
@@ -613,13 +639,13 @@ function kimiPidWriter(sessionId) {
 export async function superviseSession(sessionId) {
   const meta = await readMeta(sessionId);
   if (meta.status !== 'running') return { status: meta.status, skipped: true }; // cancelled before we started
-  return runCrank(ctxFromMeta(meta), { onSpawn: kimiPidWriter(sessionId), notify: true });
+  return runCrank(ctxFromMeta(meta), { onSpawn: agentPidWriter(sessionId), notify: true });
 }
 
 /**
  * Start a crank in THIS process without awaiting it: writes the meta
  * envelope, launches the shared runCrank pipeline and resolves as soon as
- * kimi is spawned. Kept as the in-process entry point (and test seam) for
+ * the agent is spawned. Kept as the in-process entry point (and test seam) for
  * background cranks; the broker's detached supervisor is built on the same
  * runCrank.
  *
@@ -628,8 +654,10 @@ export async function superviseSession(sessionId) {
 export async function startBackground(opts) {
   const sessionId = opts.sessionId || crypto.randomUUID();
   const repoPath = opts.repoPath || await findRepoRoot();
+  const provider = getProvider(opts.provider);
   await safeUpdateMeta(sessionId, {
     session_id: sessionId,
+    provider: provider.name,
     role: opts.role || '',
     prompt: opts.prompt,
     model: opts.model || '',
@@ -644,7 +672,7 @@ export async function startBackground(opts) {
     touches_paths: opts.touchesPaths || [],
     baseline_sha: opts.baselineSha || '',
   });
-  await writeRepoSession(repoPath, sessionId);
+  await writeRepoSession(repoPath, sessionId, provider.name);
 
   const ctx = {
     ...ctxFromMeta(await readMeta(sessionId)),
@@ -653,7 +681,7 @@ export async function startBackground(opts) {
   };
   let spawned;
   const spawnedP = new Promise((r) => { spawned = r; });
-  const writePid = kimiPidWriter(sessionId);
+  const writePid = agentPidWriter(sessionId);
   const done = runCrank(ctx, {
     spawnFn: opts.spawnFn,
     notify: !!opts.notify,

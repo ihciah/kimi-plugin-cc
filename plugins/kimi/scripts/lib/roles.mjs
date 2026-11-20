@@ -3,12 +3,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * Dispatch roles for Kimi Code 0.x.
+ * Dispatch roles, shared by every provider.
  *
- * The legacy kimi-cli supported `--agent-file <yaml>` for role/tool selection;
- * Kimi Code 0.x does not. Roles are now Markdown system prompts composed into
- * the head of the `-p` prompt. Resolution is relative to this module, so it
- * works regardless of where the plugin is installed (marketplace or dev repo).
+ * Roles are Markdown system prompts composed into the head of the headless
+ * prompt (Kimi Code has no `--agent-file`; Codex additionally enforces the
+ * read-only roles with its sandbox). Resolution is relative to this module,
+ * so it works regardless of where the plugin is installed (marketplace or dev repo).
  */
 
 const ROLES_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'roles');
@@ -27,7 +27,7 @@ export function listRoles() {
  *
  * @param {string} role - one of listRoles()
  * @param {object} [opts]
- * @param {string} [opts.workDir] - replaces ${KIMI_WORK_DIR}
+ * @param {string} [opts.workDir] - replaces ${WORK_DIR}
  * @returns {Promise<string>}
  */
 export async function loadRolePrompt(role, opts = {}) {
@@ -37,7 +37,7 @@ export async function loadRolePrompt(role, opts = {}) {
   }
   let content = await readFile(path.join(ROLES_DIR, file), 'utf-8');
   if (opts.workDir) {
-    content = content.replaceAll('${KIMI_WORK_DIR}', opts.workDir);
+    content = content.replaceAll('${WORK_DIR}', opts.workDir);
   }
   return content.trim();
 }

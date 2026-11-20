@@ -33,6 +33,7 @@ import {
   parseUsageCommands,
   FALLBACK_BROKER_COMMANDS,
 } from './lib/release-lib.mjs';
+import { staleFiles } from './gen-commands.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -95,27 +96,44 @@ async function checkTests() {
   }
 }
 
+// Provider plugins: each is its own slash-command namespace (/kimi, /codex).
+const PROVIDER_PLUGINS = ['kimi', 'codex'];
+
 async function checkPluginManifest() {
-  const manifestPath = path.join(ROOT, 'plugins', 'kimi', '.claude-plugin', 'plugin.json');
-  if (!await fileExists(manifestPath)) {
-    throw new Error('plugin.json not found');
+  let first = null;
+  for (const name of PROVIDER_PLUGINS) {
+    const manifestPath = path.join(ROOT, 'plugins', name, '.claude-plugin', 'plugin.json');
+    if (!await fileExists(manifestPath)) {
+      throw new Error(`plugins/${name} plugin.json not found`);
+    }
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
+    if (manifest.name !== name || !manifest.version) {
+      throw new Error(`plugins/${name} plugin.json needs name "${name}" and a version`);
+    }
+    first ||= manifest;
   }
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf-8'));
-  if (!manifest.name || !manifest.version) {
-    throw new Error('plugin.json missing required fields (name, version)');
-  }
-  return manifest;
+  return first;
 }
 
 async function checkRequiredFiles() {
   const required = [
     'plugins/kimi/scripts/broker.mjs',
-    'plugins/kimi/scripts/lib/kimi-cli.mjs',
+    'plugins/kimi/scripts/lib/agent.mjs',
+    'plugins/kimi/scripts/lib/providers/index.mjs',
+    'plugins/kimi/scripts/lib/providers/kimi.mjs',
+    'plugins/kimi/scripts/lib/providers/codex.mjs',
     'plugins/kimi/scripts/lib/roles.mjs',
     'plugins/kimi/roles/coder.md',
     'plugins/kimi/roles/explore.md',
     'plugins/kimi/agents/kimi-delegate.md',
     'plugins/kimi/.claude-plugin/plugin.json',
+    'plugins/codex/.claude-plugin/plugin.json',
+    'plugins/codex/hooks/hooks.json',
+    // Shared engine (symlinks into plugins/kimi, dereferenced on install)
+    'plugins/codex/scripts/broker.mjs',
+    'plugins/codex/roles/coder.md',
+    'plugins/codex/prompts/review.md',
+    'plugins/codex/schemas/review-output.schema.json',
     'plugins/kimi-code/skills/crank-loop/SKILL.md',
     '.claude-plugin/marketplace.json',
     'kimi.plugin.json',
@@ -173,7 +191,7 @@ async function expectedBrokerCommands() {
 
 async function checkAgentFiles() {
   // Roles are Markdown system prompts composed into the dispatch prompt
-  // (Kimi Code 0.x has no YAML agent-file mechanism).
+  // (shared by every provider; Kimi Code has no YAML agent-file mechanism).
   const rolesDir = path.join(ROOT, 'plugins', 'kimi', 'roles');
   const entries = await readdir(rolesDir);
   for (const role of ['coder.md', 'explore.md']) {
@@ -181,25 +199,30 @@ async function checkAgentFiles() {
       throw new Error(`Role prompt missing: plugins/kimi/roles/${role}`);
     }
     const content = await readFile(path.join(rolesDir, role), 'utf-8');
-    if (!content.includes('${KIMI_WORK_DIR}')) {
-      throw new Error(`Role prompt ${role} must reference \${KIMI_WORK_DIR}`);
+    if (!content.includes('${WORK_DIR}')) {
+      throw new Error(`Role prompt ${role} must reference \${WORK_DIR}`);
     }
   }
 }
 
 async function checkCommandFiles() {
-  const commandsDir = path.join(ROOT, 'plugins', 'kimi', 'commands');
-  const entries = await readdir(commandsDir);
-  const mdFiles = entries.filter((f) => f.endsWith('.md'));
-
-  // Every command file should have frontmatter with name and description
-  for (const f of mdFiles) {
-    const content = await readFile(path.join(commandsDir, f), 'utf-8');
-    if (!content.match(/^---\s*\n/)) {
-      throw new Error(`Command file ${f} missing frontmatter`);
-    }
-    if (!content.includes('name:')) {
-      throw new Error(`Command file ${f} missing 'name' in frontmatter`);
+  // Both providers' command files are generated from templates/commands.
+  const stale = await staleFiles();
+  if (stale.length > 0) {
+    throw new Error(`Generated command files are stale (run npm run gen:commands): ${stale.join(', ')}`);
+  }
+  for (const name of PROVIDER_PLUGINS) {
+    const commandsDir = path.join(ROOT, 'plugins', name, 'commands');
+    const mdFiles = (await readdir(commandsDir)).filter((f) => f.endsWith('.md'));
+    // Every command file should have frontmatter with name and description
+    for (const f of mdFiles) {
+      const content = await readFile(path.join(commandsDir, f), 'utf-8');
+      if (!content.match(/^---\s*\n/)) {
+        throw new Error(`Command file ${name}/${f} missing frontmatter`);
+      }
+      if (!content.includes('name:')) {
+        throw new Error(`Command file ${name}/${f} missing 'name' in frontmatter`);
+      }
     }
   }
 }

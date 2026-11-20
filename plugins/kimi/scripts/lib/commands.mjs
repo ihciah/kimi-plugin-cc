@@ -1,4 +1,6 @@
-import { watchSession } from './kimi.mjs';
+import { watchSession } from './agent.mjs';
+import { summarizeTranscript } from './transcript.mjs';
+import { getProvider, providerOf, agentSessionIdOf } from './providers/index.mjs';
 import { captureDiff, getBranchDiff, getWorkingDiff } from './git.mjs';
 import { initSessionDir, readMeta, listSessions, isRunning, getLatestSessionForRepo, parseAge, pruneSessions, metaExists, reconcileDeadSession, TERMINAL_STATUSES, LIVE_STATUSES } from './state.mjs';
 import { cancelSession, listCheckpoints, restoreCheckpoint } from './job-control.mjs';
@@ -10,13 +12,12 @@ import { buildGraph, rollupBatch, parseTask } from './orchestrate.mjs';
 import { warn, readWarnings } from './warn.mjs';
 import { parseExternalDocs } from './research.mjs';
 import { captureBaseline, checkForChanges } from './monitor.mjs';
-import { enableReviewGate, disableReviewGate, reviewGateStatus } from './review-gate.mjs';
+import { enableReviewGate, disableReviewGate, reviewGateStatus, gateStateFile } from './review-gate.mjs';
 import { readFile, readdir } from 'node:fs/promises';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { matchGlob } from './glob.mjs';
-import { detectKimiCli, compareSemver, kimiBin, MIN_KIMI_CODE_VERSION } from './kimi-cli.mjs';
+import { compareSemver } from './semver.mjs';
 import { loadRolePrompt, listRoles } from './roles.mjs';
 import { run, git, remoteGitOpts } from './exec.mjs';
 import { flag } from './flags.mjs';
@@ -53,12 +54,35 @@ function fail(obj, code = 1) {
   process.exit(code);
 }
 
+/** This repo's latest session for the selected provider. */
+async function latestSessionId(opts) {
+  const providerName = getProvider(opts.provider).name;
+  const repoPath = await findRepoRoot();
+  return (await readRepoSession(repoPath, providerName))
+    || (await getLatestSessionForRepo(repoPath, providerName))?.session_id
+    || null;
+}
+
 /** Explicit --session-id, else the first positional, else this repo's latest session. */
 async function resolveSessionId(opts, positional, { fallbackToLatest = true } = {}) {
   const explicit = opts.session_id || positional?.[1];
   if (explicit || !fallbackToLatest) return explicit || null;
-  const repoPath = await findRepoRoot();
-  return (await readRepoSession(repoPath)) || (await getLatestSessionForRepo(repoPath))?.session_id || null;
+  return latestSessionId(opts);
+}
+
+/** List views are scoped to the selected provider (sessions predating providers are Kimi's). */
+async function providerSessions(opts) {
+  const providerName = getProvider(opts.provider).name;
+  return (await listSessions()).filter((s) => providerOf(s).name === providerName);
+}
+
+/** meta for a session, or null when missing/unreadable. */
+async function readMetaOrNull(sessionId) {
+  try {
+    return await readMeta(sessionId);
+  } catch {
+    return null;
+  }
 }
 
 function readStdin() {
@@ -168,7 +192,7 @@ async function cmdStatus(opts, positional) {
   // (README: /kimi:status task-abc123).
   const sessionId = await resolveSessionId(opts, positional, { fallbackToLatest: false });
   if (!sessionId) {
-    console.log(JSON.stringify({ sessions: await listSessions() }));
+    console.log(JSON.stringify({ sessions: await providerSessions(opts) }));
     return;
   }
   try {
@@ -180,10 +204,8 @@ async function cmdStatus(opts, positional) {
       meta = await reconcileDeadSession(sessionId, meta);
       meta.running = false;
     }
-    if (meta.kimi_session_id) {
-      meta.handoff = `${kimiBin()} --session ${meta.kimi_session_id}`;
-      meta.visualize = `${kimiBin()} vis ${meta.kimi_session_id}`;
-    }
+    const agentSessionId = agentSessionIdOf(meta);
+    if (agentSessionId) Object.assign(meta, providerOf(meta).handoff(agentSessionId));
     console.log(JSON.stringify(meta));
   } catch (e) {
     // A present-but-unparseable meta.json is NOT "not found" — say so.
@@ -198,9 +220,10 @@ async function cmdResult(opts, positional) {
   const sessionId = await resolveSessionId(opts, positional);
   if (!sessionId) fail('No session found');
 
+  const outputFile = path.join(getSessionDir(sessionId), 'output.jsonl');
   let data;
   try {
-    data = await readFile(path.join(getSessionDir(sessionId), 'output.jsonl'), 'utf-8');
+    data = await readFile(outputFile, 'utf-8');
   } catch {
     fail('No output captured yet');
   }
@@ -209,27 +232,19 @@ async function cmdResult(opts, positional) {
     return;
   }
 
-  const lines = data.trim().split('\n').filter(Boolean);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    let obj;
-    try {
-      obj = JSON.parse(lines[i]);
-    } catch {
-      continue; // one malformed line must not abort the scan
-    }
-    if (obj.role === 'assistant' && obj.content) {
-      console.log(obj.content);
-      // Surface the native Kimi resume handoff (stderr keeps stdout pipe-clean).
-      try {
-        const meta = await readMeta(sessionId);
-        if (meta.kimi_session_id) {
-          console.error(`[handoff] reopen this run in Kimi: ${kimiBin()} --session ${meta.kimi_session_id}`);
-        }
-      } catch { /* meta missing — no handoff */ }
-      return;
-    }
+  const meta = await readMetaOrNull(sessionId);
+  const provider = providerOf(meta);
+  const { finalMessage } = await summarizeTranscript(outputFile, provider);
+  if (!finalMessage) {
+    console.log('(no assistant message found)');
+    return;
   }
-  console.log('(no assistant message found)');
+  console.log(finalMessage);
+  // Surface the native resume handoff (stderr keeps stdout pipe-clean).
+  const agentSessionId = agentSessionIdOf(meta);
+  if (agentSessionId) {
+    console.error(`[handoff] reopen this run in ${provider.displayName}: ${provider.handoff(agentSessionId).handoff}`);
+  }
 }
 
 async function cmdCancel(opts, positional) {
@@ -257,10 +272,8 @@ async function cmdWorkingDiff() {
   console.log(await getWorkingDiff(await findRepoRoot()));
 }
 
-async function cmdLatestSession() {
-  const repoPath = await findRepoRoot();
-  const id = await readRepoSession(repoPath) || (await getLatestSessionForRepo(repoPath))?.session_id;
-  console.log(JSON.stringify({ session_id: id || null }));
+async function cmdLatestSession(opts) {
+  console.log(JSON.stringify({ session_id: await latestSessionId(opts) }));
 }
 
 async function cmdWatch(opts) {
@@ -295,7 +308,7 @@ async function cmdReport(opts) {
   const since = opts.since;
   const tag = opts.tag;
   const format = opts.format || 'md';
-  let filtered = await listSessions();
+  let filtered = await providerSessions(opts);
 
   if (since) {
     const sinceDate = new Date(since);
@@ -327,7 +340,8 @@ async function cmdReport(opts) {
 
 async function cmdTelemetry(opts) {
   if (!opts.session_id) fail('Missing --session-id');
-  const telem = await parseTelemetry(path.join(getSessionDir(opts.session_id), 'output.jsonl'));
+  const provider = providerOf(await readMetaOrNull(opts.session_id));
+  const telem = await parseTelemetry(path.join(getSessionDir(opts.session_id), 'output.jsonl'), provider);
   if (!telem) fail('No telemetry found');
   console.log(JSON.stringify(telem));
 }
@@ -547,79 +561,14 @@ async function cmdNext(opts) {
 }
 
 // ------------------------------------------------------------------
-// doctor — verify the Kimi Code 0.x install end to end (no quota spent)
+// doctor — verify the provider's install end to end (no quota spent)
 // ------------------------------------------------------------------
 
-async function cmdDoctor() {
-  const kimiHome = process.env.KIMI_CODE_HOME || path.join(os.homedir(), '.kimi-code');
+async function cmdDoctor(opts) {
+  const provider = getProvider(opts.provider);
+  const report = { provider: provider.name, checks: await provider.doctor() };
 
-  const report = { checks: {} };
-
-  // 1. Binary + generation (0.x required)
-  const cli = await detectKimiCli({ fresh: true });
-  report.checks.binary = {
-    ok: cli.ok,
-    bin: cli.bin,
-    version: cli.version || null,
-    generation: cli.generation,
-    ...(cli.error ? { error: cli.error } : {}),
-    ...(cli.generation === 'legacy'
-      ? { hint: 'Migrate: npm i -g @moonshot-ai/kimi-code, or run "/upgrade" inside the legacy CLI' }
-      : {}),
-    ...(cli.belowFloor
-      ? { upgrade_recommended: `Kimi Code >= ${MIN_KIMI_CODE_VERSION} recommended for native resume and real telemetry (detected ${cli.version})` }
-      : {}),
-  };
-
-  // 2. `kimi doctor` config validation (only with a supported binary)
-  if (cli.ok) {
-    const r = await run(cli.bin, ['doctor'], { timeout: 30000 });
-    report.checks.config = { ok: r.code === 0, output: (r.stdout + r.stderr).trim() };
-  }
-
-  // 3. Auth — either an OAuth login (`kimi login` → credentials dir) or a
-  // provider configured with its own API key (`kimi provider`). No model
-  // call, no quota spent — and never the JSON provider dump, which contains
-  // API keys: only the plain listing (names, types, model counts) is read.
-  const credDir = path.join(kimiHome, 'credentials');
-  let credentials = [];
-  try {
-    credentials = await readdir(credDir);
-  } catch { /* no OAuth login */ }
-  const providers = [];
-  let defaultModel = null;
-  if (cli.ok) {
-    const r = await run(cli.bin, ['provider', 'list'], { timeout: 15000 });
-    if (r.code === 0) {
-      for (const line of r.stdout.split('\n')) {
-        const p = line.match(/^\s*(\S+)\s+type=(\S+)\s+models=(\d+)/);
-        if (p) providers.push({ name: p[1], type: p[2], models: Number(p[3]) });
-        const d = line.match(/^\s*Default model:\s*(\S+)/i);
-        if (d) defaultModel = d[1];
-      }
-    }
-  }
-  const viaProvider = providers.some((p) => p.models > 0);
-  report.checks.auth = {
-    ok: credentials.length > 0 || viaProvider,
-    via: credentials.length > 0 ? 'oauth' : viaProvider ? 'provider' : null,
-    path: credDir,
-    credentials,
-    providers: providers.map((p) => p.name),
-    ...(defaultModel ? { default_model: defaultModel } : {}),
-  };
-  if (!report.checks.auth.ok) report.checks.auth.hint = 'Run: kimi login (or configure a provider with an API key: kimi provider)';
-
-  // 4. Configured MCP servers
-  try {
-    const mcp = JSON.parse(await readFile(path.join(kimiHome, 'mcp.json'), 'utf-8'));
-    const names = Object.keys(mcp.mcpServers || {});
-    report.checks.mcp = { ok: true, servers: names.length, names };
-  } catch {
-    report.checks.mcp = { ok: true, servers: 0, names: [] };
-  }
-
-  // 5. Plugin role prompts load
+  // The plugin's role prompts load
   const roles = {};
   for (const role of listRoles()) {
     try {
@@ -641,15 +590,16 @@ async function cmdDoctor() {
 // ------------------------------------------------------------------
 
 async function cmdReviewGate(opts) {
+  const stateFile = gateStateFile(getProvider(opts.provider).name);
   if (flag(opts, 'enable')) {
-    console.log(JSON.stringify(await enableReviewGate()));
+    console.log(JSON.stringify(await enableReviewGate(stateFile)));
     return;
   }
   if (flag(opts, 'disable')) {
-    console.log(JSON.stringify(await disableReviewGate()));
+    console.log(JSON.stringify(await disableReviewGate(stateFile)));
     return;
   }
-  console.log(JSON.stringify(await reviewGateStatus()));
+  console.log(JSON.stringify(await reviewGateStatus(stateFile)));
 }
 
 // ------------------------------------------------------------------
@@ -660,18 +610,18 @@ async function cmdExportDebug(opts) {
   const sessionId = await resolveSessionId(opts, null);
   if (!sessionId) fail({ ok: false, error: 'No session found' });
 
-  let meta = null;
-  try {
-    meta = await readMeta(sessionId);
-  } catch { /* missing meta — degraded path still bundles the session dir */ }
+  // Missing meta — the degraded path still bundles the session dir.
+  const meta = await readMetaOrNull(sessionId);
+  const provider = providerOf(meta);
+  const agentSessionId = agentSessionIdOf(meta);
 
-  const out = opts.output || `kimi-debug-${sessionId.slice(0, 8)}-${Date.now()}.zip`;
+  const out = opts.output || `${provider.name}-debug-${sessionId.slice(0, 8)}-${Date.now()}.zip`;
 
-  // Preferred: native `kimi export` on the real Kimi session (full wire data).
-  if (meta?.kimi_session_id) {
-    const r = await run(kimiBin(), ['export', meta.kimi_session_id, '-o', out, '-y'], { timeout: 120000 });
-    if (r.code === 0) {
-      console.log(JSON.stringify({ ok: true, bundle: path.resolve(out), via: 'kimi export', kimi_session_id: meta.kimi_session_id }));
+  // Preferred: the provider's native export of the real session (full wire data).
+  if (agentSessionId && provider.exportSession) {
+    const r = await provider.exportSession(agentSessionId, out);
+    if (r.ok) {
+      console.log(JSON.stringify({ ...r, agent_session_id: agentSessionId }));
       return;
     }
   }
@@ -679,7 +629,7 @@ async function cmdExportDebug(opts) {
   // Degraded: tar the broker session dir (meta, output.jsonl, logs, diffs).
   const tarOut = out.replace(/\.zip$/, '') + '.tar.gz';
   const r = await run('tar', ['-czf', tarOut, '-C', getSessionsDir(), sessionId], { timeout: 60000 });
-  if (r.code !== 0) fail({ ok: false, error: 'export failed (no kimi session id and tar fallback failed)' });
+  if (r.code !== 0) fail({ ok: false, error: 'export failed (no native export and tar fallback failed)' });
   console.log(JSON.stringify({ ok: true, bundle: path.resolve(tarOut), via: 'broker-bundle' }));
 }
 

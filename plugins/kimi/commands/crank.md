@@ -4,6 +4,7 @@ description: Delegate a task file to Kimi for execution. Write-capable. Supports
 argument-hint: <path-to-task-md> [--background] [--model <model>] [--resume] [--fresh] [--effort low|medium|high|xhigh|max] [--max-cost <usd>] [--deep-research] [--docs-provider context7|firecrawl] [--auto-commit on|off|on-clean] [--plan-review] [--diff-review] [--force-dispatch] [--skip-preflight] [--no-context] [--task-path <path>] [--touches-paths <csv>]
 allowed-tools: [Bash, Read, Write, Edit, Task]
 ---
+<!-- Generated from templates/commands/crank.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:crank
 

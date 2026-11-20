@@ -4,6 +4,7 @@ import { commitWork } from './commit.mjs';
 import { warn } from './warn.mjs';
 import { run } from './exec.mjs';
 import { getSessionsDir } from './paths.mjs';
+import { providerNames, providerOf } from './providers/index.mjs';
 
 // Statuses a session never leaves — cancel, the close path and the janitor
 // must not downgrade these.
@@ -164,7 +165,7 @@ export async function isRunning(sessionId) {
   if (pid === null) return false;
   // kill(pid, 0) alone trusts pid reuse: an unrelated process recycling the
   // pid would look like a live session. Verify with ps that the pid belongs
-  // to a node/kimi process. Only ps successfully reporting "no such pid"
+  // to a node or agent-CLI process. Only ps successfully reporting "no such pid"
   // (or a foreign command) counts as dead; if ps itself is unavailable,
   // fall back to kill(pid, 0). Portable across macOS + Linux.
   const r = await run('ps', ['-p', String(pid), '-o', 'command=']);
@@ -178,7 +179,8 @@ export async function isRunning(sessionId) {
     }
   }
   if (r.code !== 0 || !r.stdout.trim()) return false; // ps ran and found no such pid
-  return /node|kimi/i.test(r.stdout);
+  // The supervisor is node; legacy sessions recorded the agent CLI itself.
+  return new RegExp(['node'].concat(providerNames()).join('|'), 'i').test(r.stdout);
 }
 
 /**
@@ -220,9 +222,9 @@ export async function reconcileDeadSession(sessionId, meta = null) {
   return readMeta(sessionId);
 }
 
-export async function getLatestSessionForRepo(repoPath) {
+export async function getLatestSessionForRepo(repoPath, providerName) {
   // Cheap scan: read metas only (no liveness probes / reconciliation) — the
-  // caller just needs the newest session id for this repo.
+  // caller just needs the newest session id for this repo (and provider).
   const normalized = path.resolve(repoPath);
   let dirs;
   try {
@@ -232,7 +234,7 @@ export async function getLatestSessionForRepo(repoPath) {
   }
   const metas = await Promise.all(dirs.map((id) => readMeta(id).catch(() => null)));
   const mine = metas
-    .filter((m) => m && m.repo_path === normalized)
+    .filter((m) => m && m.repo_path === normalized && (!providerName || providerOf(m).name === providerName))
     .sort((a, b) => new Date(b.started_at) - new Date(a.started_at));
   if (mine.length) return mine[0];
   // No cross-repo fallback: returning another repo's session leaks state

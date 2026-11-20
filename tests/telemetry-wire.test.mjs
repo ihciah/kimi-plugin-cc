@@ -4,7 +4,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
-import { parseWireUsage, attachTelemetry } from '../plugins/kimi/scripts/lib/telemetry.mjs';
+import { attachTelemetry } from '../plugins/kimi/scripts/lib/telemetry.mjs';
+import { parseWireUsage } from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
 
 // Sanitized wire.jsonl lines in the real 0.28.1 format (event types observed
 // from an actual session: metadata, config.update, llm.request, usage.record).

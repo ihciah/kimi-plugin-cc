@@ -4,6 +4,7 @@ description: Cancel an active background Kimi session.
 argument-hint: [<session-id>]
 allowed-tools: [Bash]
 ---
+<!-- Generated from templates/commands/cancel.md by `npm run gen:commands` — edit the template, not this file. -->
 
 # /kimi:cancel
 

@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 import { makeTempDir, cleanupTempDir } from './helpers.mjs';
 import { getHandler } from '../plugins/kimi/scripts/lib/commands.mjs';
-import { resetCliDetectionCache } from '../plugins/kimi/scripts/lib/kimi-cli.mjs';
+import { resetCliDetectionCache } from '../plugins/kimi/scripts/lib/providers/kimi.mjs';
 
 function makeKimiShim(binDir, version = '0.28.1') {
   const shim = path.join(binDir, 'kimi-fake');
