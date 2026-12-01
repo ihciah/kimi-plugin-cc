@@ -32,9 +32,11 @@ SHIM
   chmod +x "${FAKE_BIN}/kimi"
   export KIMI_CLI_BIN="${FAKE_BIN}/kimi"
   export CODEX_CLI_BIN="${PLUGIN_DIR}/tests/fixtures/fake-codex.mjs"
+  export ZCODE_CLI_BIN="${PLUGIN_DIR}/tests/fixtures/fake-zcode.mjs"
   export KIMI_NOTIFY_CMD=true
   echo "Using fake kimi: ${KIMI_CLI_BIN}"
   echo "Using fake codex: ${CODEX_CLI_BIN}"
+  echo "Using fake zcode: ${ZCODE_CLI_BIN}"
 fi
 
 # Cleanup trap
@@ -188,36 +190,46 @@ for s in kimi-cli-runtime kimi-result-handling; do
   fi
 done
 
-# --- Test 10: codex provider (same pipeline, --provider codex) ---
-echo "--- Test 10: codex provider ---"
-if [[ -n "$FAKE_BIN" ]] || command -v "${CODEX_CLI_BIN:-codex}" >/dev/null 2>&1; then
-  RESULT10="$(printf 'List all files in the current directory' | $BROKER --provider codex dispatch --prompt-file - --role explore --mode explore 2>&1)" || true
-  EXIT10="$(echo "$RESULT10" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("exitCode",""))' 2>/dev/null || true)"
-  if [[ "$EXIT10" != "0" ]]; then
-    echo "FAIL: codex explore dispatch"
-    echo "$RESULT10"
-    exit 1
-  fi
-  CODEX_LATEST="$($BROKER --provider codex latest-session | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["session_id"] or "")')"
-  if [[ -z "$CODEX_LATEST" || "$CODEX_LATEST" == "$($BROKER latest-session | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["session_id"] or "")')" ]]; then
-    echo "FAIL: codex must track its own latest session"
-    exit 1
-  fi
-  $BROKER --provider codex result >/dev/null
-  echo "codex provider OK"
-else
-  echo "SKIP: no codex binary (set KIMI_SMOKE_FAKE=1 or install @openai/codex)"
-fi
+# --- Tests 10-11: the other provider plugins (same pipeline, --provider <p>) ---
+latest_session() {
+  $BROKER "$@" latest-session | python3 -c 'import sys,json; print(json.loads(sys.stdin.read())["session_id"] or "")'
+}
 
-# --- Test 11: codex plugin layout ---
-echo "--- Test 11: codex plugin layout ---"
-for p in .claude-plugin/plugin.json hooks/hooks.json scripts/broker.mjs roles/explore.md prompts/review.md commands/review.md; do
-  if [[ ! -e "${PLUGIN_DIR}/plugins/codex/${p}" ]]; then
-    echo "FAIL: plugins/codex/${p} missing"
-    exit 1
+smoke_provider() {
+  local name="$1" bin="$2" install_hint="$3"
+  echo "--- Test 10/${name}: ${name} provider ---"
+  if [[ -n "$FAKE_BIN" ]] || command -v "$bin" >/dev/null 2>&1; then
+    local result exit_code latest
+    result="$(printf 'List all files in the current directory' | $BROKER --provider "$name" dispatch --prompt-file - --role explore --mode explore 2>&1)" || true
+    exit_code="$(echo "$result" | python3 -c 'import sys,json; print(json.loads(sys.stdin.read()).get("exitCode",""))' 2>/dev/null || true)"
+    if [[ "$exit_code" != "0" ]]; then
+      echo "FAIL: ${name} explore dispatch"
+      echo "$result"
+      exit 1
+    fi
+    latest="$(latest_session --provider "$name")"
+    if [[ -z "$latest" || "$latest" == "$(latest_session)" ]]; then
+      echo "FAIL: ${name} must track its own latest session"
+      exit 1
+    fi
+    $BROKER --provider "$name" result >/dev/null
+    echo "${name} provider OK"
+  else
+    echo "SKIP: no ${name} binary (set KIMI_SMOKE_FAKE=1 or ${install_hint})"
   fi
-done
-echo "codex plugin layout OK"
+
+  echo "--- Test 11/${name}: ${name} plugin layout ---"
+  for p in .claude-plugin/plugin.json hooks/hooks.json scripts/broker.mjs roles/explore.md prompts/review.md commands/review.md; do
+    if [[ ! -e "${PLUGIN_DIR}/plugins/${name}/${p}" ]]; then
+      echo "FAIL: plugins/${name}/${p} missing"
+      exit 1
+    fi
+  done
+  echo "${name} plugin layout OK"
+}
+
+smoke_provider codex "${CODEX_CLI_BIN:-codex}" "install @openai/codex"
+smoke_provider zcode "${ZCODE_CLI_BIN:-zcode}" "install the ZCode CLI"
 
 echo ""
 echo "==================================="

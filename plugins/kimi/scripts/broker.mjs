@@ -40,15 +40,15 @@ async function findEnvFile() {
  * may run the plugin in a freshly cloned repo), and everything in
  * process.env is inherited by git and agent child processes — so only API
  * keys and numeric/enum tuning knobs are accepted. Anything that names a
- * command or a path (KIMI_NOTIFY_CMD, KIMI_CLI_BIN, CODEX_CLI_BIN,
- * KIMI_PLUGIN_DATA, KIMI_CODE_HOME, CODEX_HOME, NODE_OPTIONS, GIT_*,
+ * command or a path (KIMI_NOTIFY_CMD, KIMI_CLI_BIN, CODEX_CLI_BIN, ZCODE_CLI_BIN,
+ * KIMI_PLUGIN_DATA, KIMI_CODE_HOME, CODEX_HOME, ZCODE_STORAGE_DIR, NODE_OPTIONS, GIT_*,
  * DYLD_*, ...) must come from the real environment.
  */
 export const ENV_FILE_ALLOWLIST = [
   /^(TAVILY|FIRECRAWL|EXA|CONTEXT7)_API_KEY$/,
   /^KIMI_(DISPATCH|IDLE|DEEP_RESEARCH|REVIEW_GATE|HTTP|GIT_FETCH|CODEX)_TIMEOUT_MS$/,
   /^KIMI_CTX_CAP_[A-Z_]+_BYTES$/,
-  /^(KIMI|CODEX)_COST_PER_1M_(INPUT|OUTPUT|CACHED)$/,
+  /^(KIMI|CODEX|ZCODE)_COST_PER_1M_(INPUT|OUTPUT|CACHED)$/,
   /^KIMI_(MAX_COST_USD|RETRY_BACKOFF_MS|PROMPT_ARG_MAX_BYTES|REVIEW_GATE_MAX_BLOCKS)$/,
   /^KIMI_(DOCS_PROVIDER|EFFORT_DEFAULTS)$/,
   /^(KIMI|CODEX)_REVIEW_GATE_(MODEL|EFFORT)$/,

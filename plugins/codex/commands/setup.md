@@ -37,7 +37,7 @@ allowed-tools: [Bash, Read, Write, Edit]
    Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" --provider codex review-gate")   # status
    ```
    - The plugin always registers a Claude Code `Stop` hook running `scripts/review-gate.mjs`; it is a no-op until enabled. When enabled it asks Codex to sanity-check each proposed response and blocks the stop on critical findings. It is fail-open (hook errors never block).
-   - The toggle is a state file in the plugin data dir (`~/.kimi-plugin-cc/review-gate-codex.json`): it takes effect on the next Stop — no `/reload-plugins` needed — and survives plugin updates/reinstalls. Each provider plugin (`/kimi`, `/codex`) has its own gate and toggle.
+   - The toggle is a state file in the plugin data dir (`~/.kimi-plugin-cc/review-gate-codex.json`): it takes effect on the next Stop — no `/reload-plugins` needed — and survives plugin updates/reinstalls. Each provider plugin (`/kimi`, `/codex`, `/zcode`) has its own gate and toggle.
    - The gate runs Codex in its `read-only` sandbox (plus the same prompt-level constraint) at low reasoning effort.
    - `CODEX_REVIEW_GATE_MODEL` overrides the model, `CODEX_REVIEW_GATE_EFFORT` the effort (default `low`), `KIMI_REVIEW_GATE_TIMEOUT_MS` the timeout (default 15 min — a slow gate check can hold a Stop that long).
    - Loop safeguards: the gate exits immediately when the Stop payload has `stop_hook_active`, and a circuit breaker allows the stop after 3 consecutive blocks for the same Claude session (`KIMI_REVIEW_GATE_MAX_BLOCKS` to override).

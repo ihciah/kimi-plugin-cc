@@ -4,13 +4,14 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isReviewGateEnabled, gateStateFile, gateCounterDir } from './lib/review-gate.mjs';
 import { getProvider } from './lib/providers/index.mjs';
+import { supportedEffort } from './lib/effort.mjs';
 import { runOneShot } from './lib/agent.mjs';
 import { timeoutMs } from './lib/timeouts.mjs';
 import { parseArgs } from './lib/args.mjs';
 
 /**
  * Stop-hook command for the review gate of one provider
- * (`review-gate.mjs [--provider kimi|codex]`; each plugin's hooks.json
+ * (`review-gate.mjs [--provider kimi|codex|zcode]`; each plugin's hooks.json
  * passes its own).
  *
  * Registered statically in hooks/hooks.json; a no-op unless enabled via
@@ -26,8 +27,8 @@ import { parseArgs } from './lib/args.mjs';
 const MAX_REVIEW_CHARS = 6000;
 
 // Kimi Code cannot enforce read-only at the tool level in headless mode (Codex
-// runs the gate in its read-only sandbox), so the constraint is also stated
-// in the prompt (see roles/explore.md).
+// runs the gate in its read-only sandbox, ZCode in plan mode), so the
+// constraint is also stated in the prompt (see roles/explore.md).
 const READ_ONLY_PREAMBLE = 'You are read-only: do not modify files, run mutating commands, or start subagents. Inspect and report only.';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -53,9 +54,10 @@ async function main() {
 
   const { text: finalText } = await runOneShot(provider, prompt, {
     timeoutMs: timeoutMs('KIMI_REVIEW_GATE_TIMEOUT_MS'),
-    model: env('MODEL'),
+    // Only what the provider can honor (ZCode has no per-run model/effort).
+    model: provider.modelSelectable ? env('MODEL') : undefined,
     // Gate calls should be cheap and fast.
-    effort: env('EFFORT') || 'low',
+    effort: supportedEffort(provider, env('EFFORT') || 'low'),
     cwd: payload.cwd,
   });
   const verdict = parseVerdict(finalText);

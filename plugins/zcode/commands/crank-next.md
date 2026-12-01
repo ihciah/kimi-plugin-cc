@@ -1,0 +1,33 @@
+---
+name: zcode:crank-next
+description: Dispatch the single highest-priority ready task whose dependencies are satisfied.
+argument-hint: [--force-dispatch] [--skip-preflight]
+allowed-tools: [Bash, Read, Write, Edit, Task]
+---
+<!-- Generated from templates/commands/crank-next.md by `npm run gen:commands` — edit the template, not this file. -->
+
+# /zcode:crank-next
+
+> Pick and run the next ready task from the backlog.
+
+## Usage
+
+```
+/zcode:crank-next
+/zcode:crank-next --skip-preflight
+```
+
+## Process
+
+1. **Scan `tasks/` for specs with `status: ready`**
+2. **Select highest priority (P0 > P1 > P2)** whose `depends_on` are all completed
+3. **Dispatch via broker** with preflight + origin-state gates (steps 1–3 are one call):
+   ```
+   Bash("node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\" --provider zcode next [--tasks-dir <dir>] [--force-dispatch] [--skip-preflight]")
+   ```
+4. **Return session ID** and task summary
+
+## Notes
+
+- If no tasks are ready, exits with message "No ready tasks"
+- Honors `--force-dispatch` and `--skip-preflight` overrides

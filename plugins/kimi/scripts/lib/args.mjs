@@ -29,8 +29,8 @@ export const BOOLEAN_FLAGS = new Set([
 ]);
 
 /**
- * Flags every command accepts. `--provider kimi|codex` selects the agent
- * CLI (default kimi): the /codex:* commands pass `--provider codex`.
+ * Flags every command accepts. `--provider kimi|codex|zcode` selects the
+ * agent CLI (default kimi): the /codex:* and /zcode:* commands pass their own.
  * Session-bound commands (status/result/cancel/watch/...) take the provider
  * from the session's meta; for them it only scopes the "latest session"
  * fallback and list views.

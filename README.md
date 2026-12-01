@@ -1,7 +1,7 @@
-# Kimi (and Codex) plugins for Claude Code
+# Kimi (and Codex, ZCode) plugins for Claude Code
 
 Use [Kimi](https://kimi.ai) from inside Claude Code for code reviews, codebase exploration, or to delegate tasks to Kimi.
-The same marketplace also ships a `codex` plugin: every command below is available as `/codex:*`, driven by the [OpenAI Codex CLI](https://github.com/openai/codex) — see [Codex](#codex-codex).
+The same marketplace also ships a `codex` plugin and a `zcode` plugin: every command below is available as `/codex:*`, driven by the [OpenAI Codex CLI](https://github.com/openai/codex) — see [Codex](#codex-codex) — and as `/zcode:*`, driven by the ZCode CLI (`zcode`, by Z.AI) — see [ZCode](#zcode-zcode).
 
 This plugin is for Claude Code users who want an easy way to start using Kimi from the workflow they already have.
 
@@ -85,6 +85,26 @@ How it differs from `/kimi:*`:
 - **Sessions are per provider**: `/codex:status`/`/codex:result` without an id only see Codex sessions, and `--continue-session` never crosses providers. The review gate has its own toggle (`/codex:setup --enable-review-gate`).
 
 Under the hood both plugins run the same broker (`plugins/codex` links to the engine in `plugins/kimi`); `/codex:*` commands pass `--provider codex`. Install from the GitHub marketplace (or load `claude --plugin-dir ./plugins/codex` while developing): Claude Code dereferences links between plugins of a git-hosted marketplace, but skips them for a marketplace added from a local path. This design is independent of [openai/codex-plugin-cc](https://github.com/openai/codex-plugin-cc), which drives `codex app-server` and has a different command set — install one or the other, since both use the `/codex:` namespace.
+
+## ZCode (`/zcode:*`)
+
+The `zcode` plugin exposes the **same commands** again — `/zcode:review`, `/zcode:review-loop`, `/zcode:challenge`, `/zcode:explore`, `/zcode:crank`, `/zcode:crank-batch`, `/zcode:crank-next`, `/zcode:plan`, `/zcode:status`, `/zcode:result`, `/zcode:cancel`, `/zcode:setup`, `/zcode:update` — on the same broker (`/zcode:*` commands pass `--provider zcode`).
+
+```bash
+zcode login                                    # the ZCode CLI (Z.AI / BigModel login, or a provider with an API key)
+/plugin install zcode@ihciah-kimi
+/reload-plugins
+/zcode:setup
+```
+
+How it differs from `/kimi:*`:
+
+- **Runtime**: `zcode --prompt=<text> --output-format stream-json` (the session id is on every event); resume is native (`zcode --resume <sess_…>`, also the handoff command). Oversized prompts spill to `prompt.md` like Kimi. `ZCODE_CLI_BIN` pins a binary.
+- **Enforced read-only**: read-only commands (`review`, `review-loop`, `challenge`, `explore`, `plan`, the review gate) run in ZCode's `plan` permission mode, which denies writes and mutating commands; cranks run in `yolo` mode. Tools that wait for a human (`AskUserQuestion`, `ExitPlanMode`) are removed — runs are unattended.
+- **No per-run `--model` / `--effort`**: the ZCode CLI has no headless switch for either, so every run uses the default model and reasoning level selected inside ZCode (`/model`); `/zcode:setup` shows them. The broker rejects `--model`/`--effort` for ZCode instead of silently ignoring them, and applies no per-mode effort default.
+- **Telemetry** uses the exact token usage ZCode reports (`turn.completed`).
+- **Sessions are per provider**, exactly as for Codex; the review gate has its own toggle (`/zcode:setup --enable-review-gate`, state `review-gate-zcode.json`).
+- `doctor` reads only key *names* from ZCode's credential store and provider/model ids from its provider config (`ZCODE_STORAGE_DIR`, default `~/.zcode`) — never secret values. MCP servers are managed inside ZCode (`/mcp`).
 
 ## Update
 

@@ -1,0 +1,11 @@
+{
+  "name": "zcode",
+  "version": "0.4.0",
+  "description": "Use ZCode (Z.AI) from Claude Code to review code, explore codebases, or delegate tasks — the same commands as /kimi, driven by the ZCode CLI.",
+  "author": {
+    "name": "ihciah",
+    "url": "https://github.com/ihciah"
+  },
+  "repository": "https://github.com/ihciah/kimi-plugin-cc",
+  "license": "MIT"
+}

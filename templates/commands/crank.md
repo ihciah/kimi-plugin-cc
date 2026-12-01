@@ -1,7 +1,7 @@
 ---
 name: {{provider}}:crank
-description: Delegate a task file to {{Agent}} for execution. Write-capable. Supports resume, model override, auto-commit policy, and Codex review hooks.
-argument-hint: <path-to-task-md> [--background] [--model <model>] [--resume] [--fresh] [--effort {{effortLevels}}] [--max-cost <usd>] [--deep-research] [--docs-provider context7|firecrawl] [--auto-commit on|off|on-clean] [--plan-review] [--diff-review] [--force-dispatch] [--skip-preflight] [--no-context] [--task-path <path>] [--touches-paths <csv>]
+description: Delegate a task file to {{Agent}} for execution. Write-capable. Supports resume, {{^zcode}}model override, {{/zcode}}auto-commit policy, and Codex review hooks.
+argument-hint: <path-to-task-md> [--background]{{^zcode}} [--model <model>]{{/zcode}} [--resume] [--fresh]{{^zcode}} [--effort {{effortLevels}}]{{/zcode}} [--max-cost <usd>] [--deep-research] [--docs-provider context7|firecrawl] [--auto-commit on|off|on-clean] [--plan-review] [--diff-review] [--force-dispatch] [--skip-preflight] [--no-context] [--task-path <path>] [--touches-paths <csv>]
 allowed-tools: [Bash, Read, Write, Edit, Task]
 ---
 
@@ -14,7 +14,9 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 ```
 /{{provider}}:crank tasks/T-20260526-build-kimi-plugin-cc.md
 /{{provider}}:crank tasks/T-20260526-build-kimi-plugin-cc.md --background
+{{^zcode}}
 /{{provider}}:crank tasks/T-20260526-build-kimi-plugin-cc.md --model {{exampleModel}}
+{{/zcode}}
 /{{provider}}:crank --resume                # continue latest session for this repo
 /{{provider}}:crank --fresh                 # start new session, ignore latest
 /{{provider}}:crank task.md --auto-commit on-clean
@@ -57,8 +59,10 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
      --task-path <task-path> \
      --touches-paths <csv-from-spec> \
      [--background] \
+{{^zcode}}
      [--model <model>] \
      [--effort {{effortLevels}}] \
+{{/zcode}}
      [--auto-commit on|off|on-clean]")
    ```
    - `--prompt-file <task-path>` sends the spec itself as the prompt — never inline spec text into `--prompt '...'` (quotes break the shell; big specs exceed the argv limit).
@@ -88,6 +92,10 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 - `--effort` sets the reasoning effort for the run (accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`; it is passed as `-c model_reasoning_effort=…`, never by editing your config). Without it, crank defaults to `high`, read-only modes to `low`.
 - Codex runs the crank in its `workspace-write` sandbox (writes confined to the working tree, approvals `never`); network access follows your `~/.codex/config.toml` (`sandbox_workspace_write.network_access`).
 {{/codex}}
+{{#zcode}}
+- ZCode has no per-run model or reasoning-effort switch: every run uses the default model and reasoning level selected inside ZCode (`/model`). `--model` / `--effort` are rejected.
+- ZCode runs the crank in its `yolo` permission mode (unattended; tools that wait for a human — `AskUserQuestion`, `ExitPlanMode` — are removed).
+{{/zcode}}
 - `--max-cost <usd>` kills the crank when its estimated live cost crosses the budget (reason `max-cost`, exit code 6).
 - `--deep-research` injects a cited Tavily research brief (async task, polled with a 4-minute cap) before cranking.
 - `--docs-provider context7|firecrawl` picks the library-docs source (Context7 default).

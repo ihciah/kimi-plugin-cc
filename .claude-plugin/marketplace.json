@@ -4,7 +4,7 @@
     "name": "ihciah"
   },
   "metadata": {
-    "description": "Kimi and Codex plugins for Claude Code — code review, exploration, and task delegation through one shared broker.",
+    "description": "Kimi, Codex and ZCode plugins for Claude Code — code review, exploration, and task delegation through one shared broker.",
     "version": "0.4.0"
   },
   "plugins": [
@@ -39,6 +39,26 @@
       "keywords": [
         "codex",
         "openai",
+        "code-review",
+        "exploration",
+        "delegation",
+        "background-tasks",
+        "adversarial-review"
+      ]
+    },
+    {
+      "name": "zcode",
+      "description": "Use ZCode (Z.AI) from Claude Code to review code, explore codebases, or delegate tasks (same commands as /kimi).",
+      "version": "0.4.0",
+      "author": {
+        "name": "ihciah",
+        "url": "https://github.com/ihciah"
+      },
+      "source": "./plugins/zcode",
+      "keywords": [
+        "zcode",
+        "zai",
+        "glm",
         "code-review",
         "exploration",
         "delegation",

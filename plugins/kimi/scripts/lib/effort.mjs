@@ -17,7 +17,8 @@ export function effortNormalizer(levels) {
 
 /**
  * Per-mode defaults: review/challenge and execution modes think hard;
- * exploration thinks cheap. Every value must be accepted by every provider.
+ * exploration thinks cheap. A default is only applied when the provider
+ * accepts that level (a CLI without a per-run effort switch gets none).
  * An explicit --effort always wins; the off switch (--effort-default off /
  * KIMI_EFFORT_DEFAULTS=off) restores no-default.
  */
@@ -43,8 +44,11 @@ export function resolveEffort({ explicit, mode, off = false, provider }) {
   if (explicit) {
     return { effort: provider.normalizeEffort(explicit), source: 'explicit' };
   }
-  if (!off && MODE_EFFORT_DEFAULTS[mode]) {
-    return { effort: MODE_EFFORT_DEFAULTS[mode], source: 'mode-default' };
-  }
-  return { effort: '', source: 'none' };
+  const fallback = off ? '' : supportedEffort(provider, MODE_EFFORT_DEFAULTS[mode]);
+  return fallback ? { effort: fallback, source: 'mode-default' } : { effort: '', source: 'none' };
+}
+
+/** `level` when the provider accepts it, else '' (the provider's own default applies). */
+export function supportedEffort(provider, level) {
+  return level && provider.effortLevels.includes(level) ? level : '';
 }

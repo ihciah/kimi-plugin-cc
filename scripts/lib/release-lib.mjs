@@ -5,6 +5,13 @@
  */
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
+import { providerNames } from '../../plugins/kimi/scripts/lib/providers/index.mjs';
+
+/**
+ * Provider plugins, one per registered provider: each is its own
+ * slash-command namespace (/kimi, /codex, /zcode) under plugins/<name>.
+ */
+export const PROVIDER_PLUGINS = providerNames();
 
 // ------------------------------------------------------------------
 // Version sync — every version-bearing file
@@ -16,16 +23,11 @@ export const VERSION_FILE_SPECS = [
     getVersions: (json) => [json.version],
     setVersion: (json, v) => { json.version = v; },
   },
-  {
-    rel: 'plugins/kimi/.claude-plugin/plugin.json',
+  ...PROVIDER_PLUGINS.map((name) => ({
+    rel: `plugins/${name}/.claude-plugin/plugin.json`,
     getVersions: (json) => [json.version],
     setVersion: (json, v) => { json.version = v; },
-  },
-  {
-    rel: 'plugins/codex/.claude-plugin/plugin.json',
-    getVersions: (json) => [json.version],
-    setVersion: (json, v) => { json.version = v; },
-  },
+  })),
   {
     rel: '.claude-plugin/marketplace.json',
     getVersions: (json) => [json.metadata?.version, ...(json.plugins || []).map((p) => p.version)],

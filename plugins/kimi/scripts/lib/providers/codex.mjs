@@ -280,6 +280,7 @@ export const codexProvider = Object.freeze({
   assertSupported: assertCodexSupported,
   effortLevels: EFFORT_LEVELS,
   normalizeEffort,
+  modelSelectable: true,
   promptTransport: 'stdin',
   buildInvocation: ({ prompt, model, effort, resumeSessionId, readOnly }) => ({
     args: buildCodexArgs({ model, effort, resumeSessionId, readOnly }),

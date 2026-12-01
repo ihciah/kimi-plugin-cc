@@ -54,4 +54,7 @@ allowed-tools: [Bash, Read, Task]
 {{#codex}}
 - `--mode plan` runs Codex in its `read-only` sandbox: it can read the code but cannot change it.
 {{/codex}}
+{{#zcode}}
+- `--mode plan` runs ZCode in its `plan` permission mode: it can read the code, but writes and mutating commands are denied.
+{{/zcode}}
 - Can be fed into `/{{provider}}:crank` for execution.

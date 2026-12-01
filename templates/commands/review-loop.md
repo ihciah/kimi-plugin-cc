@@ -1,7 +1,7 @@
 ---
 name: {{provider}}:review-loop
 description: Iterate {{Agent}} adversarial review → Claude fixes → {{Agent}} re-verifies, until clean or the round limit.
-argument-hint: [--base <ref>] [--max-rounds N] [--threshold critical|warning|info] [--effort <level>]
+argument-hint: [--base <ref>] [--max-rounds N] [--threshold critical|warning|info]{{^zcode}} [--effort <level>]{{/zcode}}
 allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 ---
 
@@ -15,7 +15,9 @@ allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 /{{provider}}:review-loop                               # uncommitted changes, up to 3 rounds, threshold warning
 /{{provider}}:review-loop --base main                   # everything since the fork point from main (committed + uncommitted)
 /{{provider}}:review-loop --max-rounds 5 --threshold critical
+{{^zcode}}
 /{{provider}}:review-loop --effort {{maxEffort}}
+{{/zcode}}
 ```
 
 Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only).
@@ -48,7 +50,7 @@ If the diff is empty and there are no untracked files, stop: nothing to review.
 Assemble the prompt on stdin (never inline it into `--prompt '...'`): the review template, the ledger (from round 2 on), the diff, and the list of untracked files (which `git diff` does not show).
 
 ```
-Bash("{ cat \"${CLAUDE_PLUGIN_ROOT}/prompts/review.md\"; [ -f \"$LOOP_DIR/ledger.md\" ] && { echo; cat \"$LOOP_DIR/ledger.md\"; }; echo; echo '## Diff under review'; echo; <diff command>; echo; echo '## Untracked new files (read them directly; they are part of the change)'; git ls-files --others --exclude-standard; } | node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\"{{P}} dispatch --prompt-file - --role explore --mode review --tag review-loop [--continue-session <previous round's sessionId>] [--effort <level>] | tee \"$LOOP_DIR/round-<r>.json\"")
+Bash("{ cat \"${CLAUDE_PLUGIN_ROOT}/prompts/review.md\"; [ -f \"$LOOP_DIR/ledger.md\" ] && { echo; cat \"$LOOP_DIR/ledger.md\"; }; echo; echo '## Diff under review'; echo; <diff command>; echo; echo '## Untracked new files (read them directly; they are part of the change)'; git ls-files --others --exclude-standard; } | node \"${CLAUDE_PLUGIN_ROOT}/scripts/broker.mjs\"{{P}} dispatch --prompt-file - --role explore --mode review --tag review-loop [--continue-session <previous round's sessionId>]{{^zcode}} [--effort <level>]{{/zcode}} | tee \"$LOOP_DIR/round-<r>.json\"")
 ```
 
 - Round 1 has no `--continue-session`. From round 2 on, pass the previous round's `sessionId` so {{Agent}} keeps what it already read.

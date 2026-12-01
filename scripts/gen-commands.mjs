@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Render the slash-command files of every provider plugin from ONE template
- * set (templates/commands/*.md), so /kimi:* and /codex:* never drift apart.
+ * set (templates/commands/*.md), so /kimi:*, /codex:* and /zcode:* never drift apart.
  *
  *   node scripts/gen-commands.mjs           # (re)write plugins/<provider>/commands/*.md
  *   node scripts/gen-commands.mjs --check   # exit 1 if any generated file is stale
@@ -10,8 +10,9 @@
  *   {{name}}                         a per-provider variable (PROVIDERS below)
  *   {{#kimi}}…{{/kimi}}              kept only for that provider
  *   {{^kimi}}…{{/kimi}}              kept for every provider except that one
- * A section tag alone on its line swallows its own newline, so whole-line
- * sections leave no blank lines behind.
+ * A section whose tags are each alone on their line swallows those lines, so
+ * whole-line sections leave no blank lines behind; inline sections may sit
+ * inside a line.
  */
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
@@ -55,18 +56,39 @@ export const PROVIDERS = {
       gateStateFile: 'review-gate-codex.json',
     },
   },
+  // ZCode has no per-run --model/--effort: templates drop those parts with
+  // {{^zcode}}…{{/zcode}}, so effortLevels/maxEffort/exampleModel are absent
+  // on purpose (a stray use fails generation).
+  zcode: {
+    dir: 'plugins/zcode/commands',
+    vars: {
+      provider: 'zcode',
+      Agent: 'ZCode',
+      AgentCli: 'ZCode CLI',
+      P: ' --provider zcode',
+      envPrefix: 'ZCODE',
+      headless: '`zcode --prompt`',
+      resumeCmd: '`zcode --resume <id>`',
+      readOnly: "read-only, enforced by ZCode's `plan` permission mode",
+      gateStateFile: 'review-gate-zcode.json',
+    },
+  },
 };
 
-const SECTION_RE = /\{\{([#^])(\w+)\}\}\n?([\s\S]*?)\{\{\/\2\}\}\n?/g;
+// Whole-line sections (each tag alone on its line) swallow their own
+// newlines; inline sections (`a{{^zcode}} b{{/zcode}} c`) keep the line intact.
+const BLOCK_SECTION_RE = /^\{\{([#^])(\w+)\}\}\n([\s\S]*?)^\{\{\/\2\}\}\n/gm;
+const INLINE_SECTION_RE = /\{\{([#^])(\w+)\}\}([\s\S]*?)\{\{\/\2\}\}/g;
 const VAR_RE = /\{\{(\w+)\}\}/g;
 
 /** Render one template for one provider. Unknown variables throw. */
 export function renderTemplate(src, providerName, file = '<template>') {
   const { vars } = PROVIDERS[providerName];
-  const sectioned = src.replace(SECTION_RE, (_, op, name, body) => {
+  const keep = (_, op, name, body) => {
     if (!PROVIDERS[name]) throw new Error(`${file}: unknown section {{${op}${name}}}`);
     return (name === providerName) === (op === '#') ? body : '';
-  });
+  };
+  const sectioned = src.replace(BLOCK_SECTION_RE, keep).replace(INLINE_SECTION_RE, keep);
   const rendered = sectioned.replace(VAR_RE, (_, key) => {
     if (!(key in vars)) throw new Error(`${file}: unknown variable {{${key}}}`);
     return vars[key];

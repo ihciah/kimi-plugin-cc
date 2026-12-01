@@ -32,6 +32,7 @@ import {
   parseRegisteredCommands,
   parseUsageCommands,
   FALLBACK_BROKER_COMMANDS,
+  PROVIDER_PLUGINS,
 } from './lib/release-lib.mjs';
 import { staleFiles } from './gen-commands.mjs';
 
@@ -96,9 +97,6 @@ async function checkTests() {
   }
 }
 
-// Provider plugins: each is its own slash-command namespace (/kimi, /codex).
-const PROVIDER_PLUGINS = ['kimi', 'codex'];
-
 async function checkPluginManifest() {
   let first = null;
   for (const name of PROVIDER_PLUGINS) {
@@ -120,20 +118,22 @@ async function checkRequiredFiles() {
     'plugins/kimi/scripts/broker.mjs',
     'plugins/kimi/scripts/lib/agent.mjs',
     'plugins/kimi/scripts/lib/providers/index.mjs',
-    'plugins/kimi/scripts/lib/providers/kimi.mjs',
-    'plugins/kimi/scripts/lib/providers/codex.mjs',
+    ...PROVIDER_PLUGINS.map((name) => `plugins/kimi/scripts/lib/providers/${name}.mjs`),
     'plugins/kimi/scripts/lib/roles.mjs',
     'plugins/kimi/roles/coder.md',
     'plugins/kimi/roles/explore.md',
     'plugins/kimi/agents/kimi-delegate.md',
     'plugins/kimi/.claude-plugin/plugin.json',
-    'plugins/codex/.claude-plugin/plugin.json',
-    'plugins/codex/hooks/hooks.json',
-    // Shared engine (symlinks into plugins/kimi, dereferenced on install)
-    'plugins/codex/scripts/broker.mjs',
-    'plugins/codex/roles/coder.md',
-    'plugins/codex/prompts/review.md',
-    'plugins/codex/schemas/review-output.schema.json',
+    // Every other provider plugin: own manifest + hooks, shared engine
+    // (symlinks into plugins/kimi, dereferenced on install).
+    ...PROVIDER_PLUGINS.filter((name) => name !== 'kimi').flatMap((name) => [
+      `plugins/${name}/.claude-plugin/plugin.json`,
+      `plugins/${name}/hooks/hooks.json`,
+      `plugins/${name}/scripts/broker.mjs`,
+      `plugins/${name}/roles/coder.md`,
+      `plugins/${name}/prompts/review.md`,
+      `plugins/${name}/schemas/review-output.schema.json`,
+    ]),
     'plugins/kimi-code/skills/crank-loop/SKILL.md',
     '.claude-plugin/marketplace.json',
     'kimi.plugin.json',
@@ -206,7 +206,7 @@ async function checkAgentFiles() {
 }
 
 async function checkCommandFiles() {
-  // Both providers' command files are generated from templates/commands.
+  // Every provider's command files are generated from templates/commands.
   const stale = await staleFiles();
   if (stale.length > 0) {
     throw new Error(`Generated command files are stale (run npm run gen:commands): ${stale.join(', ')}`);

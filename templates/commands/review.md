@@ -56,4 +56,7 @@ allowed-tools: [Bash, Read, Task]
 {{#codex}}
 - Uses `--role explore` → Codex runs in its `read-only` sandbox, and the `roles/explore.md` prompt forbids writes and mutating shell commands.
 {{/codex}}
+{{#zcode}}
+- Uses `--role explore` → ZCode runs in its `plan` permission mode (writes and mutating commands denied), and the `roles/explore.md` prompt forbids them too.
+{{/zcode}}
 - Validates output against JSON schema for consistency.

@@ -25,7 +25,7 @@ import { captureBaseline, checkForChanges } from './monitor.mjs';
 import { validateWithRetry } from './validate-review.mjs';
 import { notifyCompletion } from './notify.mjs';
 import { resolveEffort } from './effort.mjs';
-import { getProvider, providerOf, agentSessionIdOf } from './providers/index.mjs';
+import { getProvider, providerOf, agentSessionIdOf, assertModelSelectable } from './providers/index.mjs';
 import { loadRolePrompt, composePrompt } from './roles.mjs';
 
 /**
@@ -164,7 +164,9 @@ async function assemblePrompt({ prompt, repoPath, touchesPaths, taskSpec, o }) {
  */
 export async function runDispatch(opts) {
   const provider = getProvider(opts.provider);
-  // Fail fast on an unsupported/missing CLI before any state is written.
+  // Fail fast on an unsupported/missing CLI or an option it cannot honor
+  // before any state is written.
+  assertModelSelectable(provider, opts.model);
   await provider.assertSupported();
   await initSessionDir();
   const repoPath = await findRepoRoot();

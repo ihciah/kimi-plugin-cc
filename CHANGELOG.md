@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+### ZCode support (`/zcode:*`)
+
+- **New `zcode` plugin** in the same marketplace with every command under `/zcode:`, sharing the broker like `/codex:` (`plugins/zcode/{scripts,roles,prompts,schemas}` link into `plugins/kimi`; `--provider zcode`).
+- **ZCode runtime** (`lib/providers/zcode.mjs`): `zcode --prompt=<text> --output-format stream-json`, session id from the stream (no discovery marker), native resume (`--resume <sess_…>`). Read-only roles, plan mode and the review gate run in ZCode's `plan` permission mode (writes and mutating commands denied); cranks in `yolo`. `AskUserQuestion`/`ExitPlanMode` are removed for unattended runs. Exact usage from `turn.completed` (subagent turns excluded).
+- **Provider capabilities**: the contract gains `modelSelectable`, and `effortLevels` may be empty. ZCode has no per-run model/effort switch, so `--model`/`--effort` are rejected before any state is written, per-mode effort defaults only apply to levels a provider accepts, and the review gate passes only what the provider can honor.
+- `doctor --provider zcode` reports the CLI version, the default model/reasoning level and the auth method, reading only key names and ids from ZCode's stores.
+- **Command templates**: inline sections (`[--a]{{^zcode}} [--model <m>]{{/zcode}}`) now keep their line — previously the generator swallowed the newline after any closing tag. Release tooling and the sync tests derive the provider plugin list from the provider registry.
+
 ### Codex support (`/codex:*`)
 
 - **New `codex` plugin** in the same marketplace with every existing command (`review`, `review-loop`, `challenge`, `explore`, `crank`, `crank-batch`, `crank-next`, `plan`, `status`, `result`, `cancel`, `setup`, `update`) under `/codex:`. It shares the broker with `/kimi:` (`plugins/codex/{scripts,roles,prompts,schemas}` link into `plugins/kimi`) and selects it with the new global `--provider codex` flag.

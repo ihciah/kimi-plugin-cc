@@ -445,6 +445,7 @@ export const kimiProvider = Object.freeze({
   assertSupported: assertKimiSupported,
   effortLevels: EFFORT_LEVELS,
   normalizeEffort,
+  modelSelectable: true,
   promptTransport: 'argv',
   // Kimi Code cannot restrict tools headlessly: read-only is a prompt
   // contract (roles/explore.md), so `readOnly` does not change the argv.

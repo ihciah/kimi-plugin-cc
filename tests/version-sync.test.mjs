@@ -12,6 +12,7 @@ import {
   parseRegisteredCommands,
   parseUsageCommands,
   FALLBACK_BROKER_COMMANDS,
+  PROVIDER_PLUGINS,
 } from '../scripts/lib/release-lib.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -19,22 +20,22 @@ const ROOT = path.resolve(__dirname, '..');
 
 function writeVersionFixtures(root, versions) {
   const pkg = { name: 'fixture', version: versions.pkg };
-  const plugin = { name: 'kimi', version: versions.plugin ?? versions.pkg };
-  const codexPlugin = { name: 'codex', version: versions.codexPlugin ?? versions.pkg };
   const marketplace = {
     name: 'fixture-marketplace',
     metadata: { version: versions.marketplaceMeta ?? versions.pkg },
-    plugins: [
-      { name: 'kimi', version: versions.marketplacePlugin ?? versions.pkg },
-      { name: 'codex', version: versions.marketplaceCodex ?? versions.pkg },
-    ],
+    plugins: PROVIDER_PLUGINS.map((name, i) => ({
+      name,
+      version: (i === 0 ? versions.marketplacePlugin : undefined) ?? versions.pkg,
+    })),
   };
   const kimiPlugin = { name: 'crank', version: versions.kimiPlugin ?? versions.pkg };
 
   const files = {
     'package.json': pkg,
-    'plugins/kimi/.claude-plugin/plugin.json': plugin,
-    'plugins/codex/.claude-plugin/plugin.json': codexPlugin,
+    ...Object.fromEntries(PROVIDER_PLUGINS.map((name) => [
+      `plugins/${name}/.claude-plugin/plugin.json`,
+      { name, version: versions.plugins?.[name] ?? versions.pkg },
+    ])),
     '.claude-plugin/marketplace.json': marketplace,
     'kimi.plugin.json': kimiPlugin,
   };
@@ -50,7 +51,7 @@ test('version check passes when all version files agree', async () => {
   try {
     writeVersionFixtures(dir, { pkg: '1.2.3' });
     const files = await readVersionFiles(dir);
-    assert.equal(files.length, 5);
+    assert.equal(files.length, 3 + PROVIDER_PLUGINS.length);
     assert.deepEqual(findVersionDrift(files), []);
   } finally {
     cleanupTempDir(dir);
@@ -89,7 +90,7 @@ test('bump computes consistent contents for all version files', async () => {
     writeVersionFixtures(dir, { pkg: '1.2.3' });
     const files = await readVersionFiles(dir);
     const bumped = computeVersionBump(files, '2.0.0');
-    assert.equal(bumped.length, 5);
+    assert.equal(bumped.length, 3 + PROVIDER_PLUGINS.length);
 
     for (const file of bumped) {
       fs.writeFileSync(file.abs, file.content);
@@ -103,8 +104,7 @@ test('bump computes consistent contents for all version files', async () => {
     // marketplace.json carries two version fields — both must move
     const marketplace = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin/marketplace.json'), 'utf-8'));
     assert.equal(marketplace.metadata.version, '2.0.0');
-    assert.equal(marketplace.plugins[0].version, '2.0.0');
-    assert.equal(marketplace.plugins[1].version, '2.0.0', 'every marketplace plugin is bumped');
+    assert.deepEqual(marketplace.plugins.map((p) => p.version), PROVIDER_PLUGINS.map(() => '2.0.0'), 'every marketplace plugin is bumped');
   } finally {
     cleanupTempDir(dir);
   }

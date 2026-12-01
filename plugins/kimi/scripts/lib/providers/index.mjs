@@ -1,5 +1,6 @@
 import { kimiProvider } from './kimi.mjs';
 import { codexProvider } from './codex.mjs';
+import { zcodeProvider } from './zcode.mjs';
 
 /**
  * Agent-CLI providers. Everything the broker knows about a specific coding
@@ -9,16 +10,19 @@ import { codexProvider } from './codex.mjs';
  *
  * Provider contract:
  *
- *   name, displayName        'kimi' / 'Kimi Code', 'codex' / 'Codex'
- *   envPrefix                prefix of provider-scoped env knobs (KIMI_, CODEX_)
- *   bin()                    executable, read at call time (KIMI_CLI_BIN / CODEX_CLI_BIN)
+ *   name, displayName        'kimi' / 'Kimi Code', 'codex' / 'Codex', 'zcode' / 'ZCode'
+ *   envPrefix                prefix of provider-scoped env knobs (KIMI_, CODEX_, ZCODE_)
+ *   bin()                    executable, read at call time (KIMI_CLI_BIN / CODEX_CLI_BIN / ZCODE_CLI_BIN)
  *   detect({fresh})          {ok, bin, generation, version, error?} — cached per process
  *   assertSupported()        detect() or throw an actionable install/upgrade error
- *   effortLevels             accepted --effort values
+ *   effortLevels             accepted --effort values; empty = the CLI has no
+ *                            per-run effort switch (mode defaults are skipped)
  *   normalizeEffort(v)       validate an --effort value (throws)
+ *   modelSelectable          whether a run can pick its model (--model)
  *   promptTransport          'argv' (spill oversized prompts to prompt.md) | 'stdin'
  *   buildInvocation(o)       {args, env, stdin} for one headless run;
  *                            o = {prompt, model, effort, resumeSessionId, readOnly}
+ *                            (model/effort only when the provider supports them)
  *   transientExitCodes       exit codes retried (with backoff) by the runner
  *   parseLine(obj)           one transcript JSON line → normalized events (see below)
  *   discoverSession?(o)      poll for the native session id of a running crank
@@ -44,7 +48,7 @@ import { codexProvider } from './codex.mjs';
  *   {kind: 'error', message}
  */
 
-const PROVIDERS = new Map([kimiProvider, codexProvider].map((p) => [p.name, p]));
+const PROVIDERS = new Map([kimiProvider, codexProvider, zcodeProvider].map((p) => [p.name, p]));
 
 export const DEFAULT_PROVIDER = 'kimi';
 
@@ -60,6 +64,16 @@ export function getProvider(name = DEFAULT_PROVIDER) {
   const p = PROVIDERS.get(String(name || DEFAULT_PROVIDER));
   if (!p) throw new Error(`Unknown provider "${name}". Available providers: ${providerNames().join(', ')}`);
   return p;
+}
+
+/**
+ * Reject a --model the provider cannot honor, before any state is written
+ * (a silently ignored model would misreport what actually ran).
+ */
+export function assertModelSelectable(provider, model) {
+  if (model && !provider.modelSelectable) {
+    throw new Error(`${provider.displayName} cannot select a model per run (--model "${model}"): it uses the default model configured in ${provider.displayName}.`);
+  }
 }
 
 /** The provider that ran a session (sessions predating providers are Kimi). */

@@ -65,3 +65,6 @@ allowed-tools: [Bash, Read, Task]
 {{#codex}}
 - Read-only is enforced by Codex's `read-only` sandbox.
 {{/codex}}
+{{#zcode}}
+- Read-only is enforced by ZCode's `plan` permission mode (writes and mutating commands are denied).
+{{/zcode}}
