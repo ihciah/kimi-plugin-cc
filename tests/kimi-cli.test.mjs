@@ -308,8 +308,8 @@ test('kimiSpawnEnv forces KIMI_MODEL_THINKING_EFFORT only when set', () => {
 });
 
 test('resolveEffort applies per-mode defaults unless explicit or off', () => {
-  assert.deepEqual(resolveEffort({ mode: 'review' }), { effort: 'xhigh', source: 'mode-default' });
-  assert.deepEqual(resolveEffort({ mode: 'challenge' }), { effort: 'xhigh', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ mode: 'review' }), { effort: 'high', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ mode: 'challenge' }), { effort: 'high', source: 'mode-default' });
   assert.deepEqual(resolveEffort({ mode: 'crank' }), { effort: 'high', source: 'mode-default' });
   assert.deepEqual(resolveEffort({ mode: 'explore' }), { effort: 'low', source: 'mode-default' });
   // Explicit flag always wins

@@ -63,6 +63,8 @@ test('codex effort levels are validated against Codex, not Kimi', () => {
 test('codex reviews and challenges default to xhigh; an explicit --effort still wins', () => {
   for (const mode of ['review', 'challenge']) {
     assert.deepEqual(resolveEffort({ mode, provider: codexProvider }), { effort: 'xhigh', source: 'mode-default' }, mode);
+    assert.deepEqual(resolveEffort({ mode, provider: getProvider('kimi') }), { effort: 'high', source: 'mode-default' }, `kimi ${mode} keeps high`);
+    assert.deepEqual(resolveEffort({ mode, off: true, provider: codexProvider }), { effort: '', source: 'none' }, 'the off switch covers overrides');
   }
   assert.deepEqual(resolveEffort({ mode: 'crank', provider: codexProvider }), { effort: 'high', source: 'mode-default' });
   assert.deepEqual(resolveEffort({ mode: 'explore', provider: codexProvider }), { effort: 'low', source: 'mode-default' });

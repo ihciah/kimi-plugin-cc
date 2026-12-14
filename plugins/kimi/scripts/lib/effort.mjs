@@ -1,7 +1,8 @@
 /**
- * Thinking-effort policy, shared by every provider. A provider only declares
- * which levels its CLI accepts (provider.effortLevels); the per-mode
- * defaults and the explicit-wins rule live here.
+ * Thinking-effort policy, shared by every provider. A provider declares which
+ * levels its CLI accepts (provider.effortLevels) and may override a mode's
+ * default (provider.modeEffortDefaults); the shared per-mode defaults and the
+ * explicit-wins rule live here.
  */
 
 /** Build a validator for one provider's effort levels. */
@@ -16,16 +17,17 @@ export function effortNormalizer(levels) {
 }
 
 /**
- * Per-mode defaults: review/challenge think hardest (at `high`, reviews tend
- * to stop after a few files with a progress summary instead of a finished
- * review); execution modes think hard; exploration thinks cheap. A default is
- * only applied when the provider accepts that level (a CLI without a per-run
- * effort switch gets none). An explicit --effort always wins; the off switch
- * (--effort-default off / KIMI_EFFORT_DEFAULTS=off) restores no-default.
+ * Shared per-mode defaults: review/challenge and execution modes think hard;
+ * exploration thinks cheap. Effort scales differ per provider (Kimi's K3 takes
+ * low/high/max, Codex goes up to xhigh), so a provider may override a mode
+ * via provider.modeEffortDefaults. A default is only applied when the provider
+ * accepts that level (a CLI without a per-run effort switch gets none). An
+ * explicit --effort always wins; the off switch (--effort-default off /
+ * KIMI_EFFORT_DEFAULTS=off) restores no-default.
  */
 export const MODE_EFFORT_DEFAULTS = {
-  review: 'xhigh',
-  challenge: 'xhigh',
+  review: 'high',
+  challenge: 'high',
   explore: 'low',
   crank: 'high',
   plan: 'high',
@@ -45,7 +47,8 @@ export function resolveEffort({ explicit, mode, off = false, provider }) {
   if (explicit) {
     return { effort: provider.normalizeEffort(explicit), source: 'explicit' };
   }
-  const fallback = off ? '' : supportedEffort(provider, MODE_EFFORT_DEFAULTS[mode]);
+  const level = provider.modeEffortDefaults?.[mode] ?? MODE_EFFORT_DEFAULTS[mode];
+  const fallback = off ? '' : supportedEffort(provider, level);
   return fallback ? { effort: fallback, source: 'mode-default' } : { effort: '', source: 'none' };
 }
 

@@ -17,9 +17,18 @@
 import { readFile, readdir, writeFile, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { getProvider } from '../plugins/kimi/scripts/lib/providers/index.mjs';
+import { resolveEffort } from '../plugins/kimi/scripts/lib/effort.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const TEMPLATES_DIR = path.join(ROOT, 'templates', 'commands');
+
+/** Default effort per mode, read from the effort policy so the docs never drift from it. */
+function effortVars(providerName) {
+  const provider = getProvider(providerName);
+  const at = (mode) => resolveEffort({ mode, provider }).effort;
+  return { crankEffort: at('crank'), reviewEffort: at('review'), exploreEffort: at('explore') };
+}
 
 export const PROVIDERS = {
   kimi: {
@@ -31,6 +40,7 @@ export const PROVIDERS = {
       P: '',
       envPrefix: 'KIMI',
       effortLevels: 'low|medium|high|xhigh|max',
+      ...effortVars('kimi'),
       exampleModel: 'kimi-code/k3',
       headless: '`kimi -p`',
       resumeCmd: '`kimi --session <id>`',
@@ -47,6 +57,7 @@ export const PROVIDERS = {
       P: ' --provider codex',
       envPrefix: 'CODEX',
       effortLevels: 'none|minimal|low|medium|high|xhigh',
+      ...effortVars('codex'),
       exampleModel: 'gpt-5-codex',
       headless: '`codex exec`',
       resumeCmd: '`codex exec resume <id>`',
@@ -55,7 +66,7 @@ export const PROVIDERS = {
     },
   },
   // ZCode has no per-run --model/--effort: templates drop those parts with
-  // {{^zcode}}…{{/zcode}}, so effortLevels/exampleModel are absent
+  // {{^zcode}}…{{/zcode}}, so effortLevels, the *Effort defaults and exampleModel are absent
   // on purpose (a stray use fails generation).
   zcode: {
     dir: 'plugins/zcode/commands',

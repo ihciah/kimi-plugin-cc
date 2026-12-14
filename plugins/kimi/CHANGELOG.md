@@ -4,7 +4,7 @@
 
 - **Codex and ZCode plugins** (`/codex:*`, `/zcode:*`) share this plugin's broker through a provider layer (`scripts/lib/providers/`); see the repository CHANGELOG for details
 - **Kimi Code 2.x** compatibility (verified against Kimi Code 2.5.3)
-- **Adversarial review**: `/kimi:review` is a bug hunt with proven `scenario`s; new `/kimi:review-loop` (review → Claude fixes/rebuts → Kimi verifies); review and challenge default to `xhigh` effort
+- **Adversarial review**: `/kimi:review` is a bug hunt with proven `scenario`s; new `/kimi:review-loop` (review → Claude fixes/rebuts → Kimi verifies); review and challenge default to `high` effort (`xhigh` on Codex)
 - **Flag validation**: per-command flag allowlists; unknown flags error with a did-you-mean suggestion; `--help`/`help` exits 0
 - **Positional session ids** for `status`/`result`/`cancel` (`--session-id` still accepted); `--fresh` + `--resume` is rejected
 - **Detached background supervisor**: background cranks re-exec as an internal `supervise` command; orphaned sessions reconcile to `status: 'interrupted'` with `reason: 'supervisor-died'`; crank pid in `kimi.pid`, supervisor pid in `pid`
