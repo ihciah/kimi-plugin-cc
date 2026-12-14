@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+> Codex (`/codex:*`) and ZCode (`/zcode:*`) plugins on a shared provider
+> layer, Kimi Code 2.x support, the adversarial review loop (Codex reviews
+> at `xhigh` effort), and a hardening sweep over 0.4.0.
 
 ### ZCode support (`/zcode:*`)
 
@@ -53,7 +57,8 @@
 
 ### Review
 
-- **`/kimi:review` is now an adversarial bug hunt.** Kimi assumes the change has defects, reads surrounding code, tries to break each changed path, and reports only what it can prove: `critical`/`warning` findings must include a concrete `scenario` (enforced by the validator, with the usual one correction retry). Style nits and speculation are out; an empty findings list is a valid answer. Review and challenge now default to `high` thinking effort (was `low`).
+- **`/kimi:review` is now an adversarial bug hunt.** Kimi assumes the change has defects, reads surrounding code, tries to break each changed path, and reports only what it can prove: `critical`/`warning` findings must include a concrete `scenario` (enforced by the validator, with the usual one correction retry). Style nits and speculation are out; an empty findings list is a valid answer.
+- **Review and challenge default to `high` thinking effort** (was `low`); **Codex raises them to `xhigh`**, its top level, through the new optional provider field `modeEffortDefaults`. At `high`, Codex reviews often stopped after reading a few files and returned a progress summary instead of a finished review. Kimi stays at `high` because K3 supports only `low`/`high`/`max`, and Kimi Code forwards a forced effort without checking the model. ZCode has no per-run effort. `--effort` overrides per run; `KIMI_EFFORT_DEFAULTS=off` disables per-mode defaults. The command docs now render each provider's defaults from the effort policy (`npm run gen:commands`), and the README states them.
 - **New `/kimi:review-loop`**: Kimi reviews → Claude fixes or rebuts each finding at/above `--threshold` → Kimi verifies every item (`fixed` / `not_fixed` / `rebuttal_accepted` / `rebuttal_rejected`) and hunts regressions, continuing the same Kimi session → repeat until clean or `--max-rounds` (default 3). Persistent disagreements are escalated instead of looping; fixes from the last round are reported as unverified.
 - **`dispatch --continue-session <id>`** continues the Kimi session of a previous broker session in the same repo (falls back to a fresh session with a warning).
 - Review output schema: optional `id`, `scenario`, and a `verification` array for follow-up rounds.

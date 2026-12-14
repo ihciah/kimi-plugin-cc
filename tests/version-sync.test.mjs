@@ -13,6 +13,9 @@ import {
   parseUsageCommands,
   FALLBACK_BROKER_COMMANDS,
   PROVIDER_PLUGINS,
+  VERSION_FILE_SPECS,
+  RELEASE_COMMIT_FILES,
+  parseBumpArg,
 } from '../scripts/lib/release-lib.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,6 +23,12 @@ const ROOT = path.resolve(__dirname, '..');
 
 function writeVersionFixtures(root, versions) {
   const pkg = { name: 'fixture', version: versions.pkg };
+  const lock = {
+    name: 'fixture',
+    version: versions.pkg,
+    lockfileVersion: 3,
+    packages: { '': { name: 'fixture', version: versions.lockRoot ?? versions.pkg } },
+  };
   const marketplace = {
     name: 'fixture-marketplace',
     metadata: { version: versions.marketplaceMeta ?? versions.pkg },
@@ -32,6 +41,7 @@ function writeVersionFixtures(root, versions) {
 
   const files = {
     'package.json': pkg,
+    'package-lock.json': lock,
     ...Object.fromEntries(PROVIDER_PLUGINS.map((name) => [
       `plugins/${name}/.claude-plugin/plugin.json`,
       { name, version: versions.plugins?.[name] ?? versions.pkg },
@@ -51,7 +61,7 @@ test('version check passes when all version files agree', async () => {
   try {
     writeVersionFixtures(dir, { pkg: '1.2.3' });
     const files = await readVersionFiles(dir);
-    assert.equal(files.length, 3 + PROVIDER_PLUGINS.length);
+    assert.equal(files.length, 4 + PROVIDER_PLUGINS.length);
     assert.deepEqual(findVersionDrift(files), []);
   } finally {
     cleanupTempDir(dir);
@@ -84,13 +94,47 @@ test('version check catches drift in either marketplace.json field', async () =>
   }
 });
 
+test('version check catches a package-lock.json root package left behind', async () => {
+  const dir = makeTempDir();
+  try {
+    writeVersionFixtures(dir, { pkg: '1.2.3', lockRoot: '0.3.1' });
+    const drift = findVersionDrift(await readVersionFiles(dir));
+    assert.deepEqual(drift.map((d) => [d.rel, d.version]), [['package-lock.json', '0.3.1']]);
+  } finally {
+    cleanupTempDir(dir);
+  }
+});
+
+test('the release commit stages every version file and both changelogs', () => {
+  for (const spec of VERSION_FILE_SPECS) {
+    assert.ok(RELEASE_COMMIT_FILES.includes(spec.rel), `${spec.rel} is committed with the release`);
+  }
+  for (const name of PROVIDER_PLUGINS) {
+    assert.ok(RELEASE_COMMIT_FILES.includes(`plugins/${name}/.claude-plugin/plugin.json`), `${name} manifest`);
+  }
+  assert.ok(RELEASE_COMMIT_FILES.includes('CHANGELOG.md'));
+  assert.ok(RELEASE_COMMIT_FILES.includes('plugins/kimi/CHANGELOG.md'));
+  for (const rel of RELEASE_COMMIT_FILES) {
+    assert.ok(fs.existsSync(path.join(ROOT, rel)), `${rel} exists in the repo`);
+  }
+});
+
+test('parseBumpArg accepts both flag forms and rejects missing or unknown types', () => {
+  assert.equal(parseBumpArg(['--dry-run']), null);
+  assert.equal(parseBumpArg(['--bump=minor', '--tag']), 'minor');
+  assert.equal(parseBumpArg(['--bump', 'patch', '--tag']), 'patch');
+  assert.throws(() => parseBumpArg(['--bump']), /--bump expects patch\|minor\|major, got nothing/);
+  assert.throws(() => parseBumpArg(['--bump', '--tag']), /got "--tag"/);
+  assert.throws(() => parseBumpArg(['--bump=mnior']), /got "mnior"/);
+});
+
 test('bump computes consistent contents for all version files', async () => {
   const dir = makeTempDir();
   try {
     writeVersionFixtures(dir, { pkg: '1.2.3' });
     const files = await readVersionFiles(dir);
     const bumped = computeVersionBump(files, '2.0.0');
-    assert.equal(bumped.length, 3 + PROVIDER_PLUGINS.length);
+    assert.equal(bumped.length, 4 + PROVIDER_PLUGINS.length);
 
     for (const file of bumped) {
       fs.writeFileSync(file.abs, file.content);
@@ -105,6 +149,10 @@ test('bump computes consistent contents for all version files', async () => {
     const marketplace = JSON.parse(fs.readFileSync(path.join(dir, '.claude-plugin/marketplace.json'), 'utf-8'));
     assert.equal(marketplace.metadata.version, '2.0.0');
     assert.deepEqual(marketplace.plugins.map((p) => p.version), PROVIDER_PLUGINS.map(() => '2.0.0'), 'every marketplace plugin is bumped');
+    // package-lock.json carries the version twice — both must move
+    const lock = JSON.parse(fs.readFileSync(path.join(dir, 'package-lock.json'), 'utf-8'));
+    assert.equal(lock.version, '2.0.0');
+    assert.equal(lock.packages[''].version, '2.0.0');
   } finally {
     cleanupTempDir(dir);
   }

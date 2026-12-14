@@ -130,7 +130,7 @@ A timeout is **terminal** — never retried (only exit-75 transient errors retry
 
 ## Release Checklist
 
-1. Update version in `package.json`, `marketplace.json` (metadata + every plugin), every `plugins/<provider>/.claude-plugin/plugin.json`, `kimi.plugin.json` (`npm run release` bumps them all)
-2. Add release notes to `CHANGELOG.md`
+1. Update version in `package.json`, `package-lock.json`, `marketplace.json` (metadata + every plugin), every `plugins/<provider>/.claude-plugin/plugin.json`, `kimi.plugin.json` (`npm run release -- --bump=<type>` bumps them all; the list is `VERSION_FILE_SPECS` in `scripts/lib/release-lib.mjs`). The manifests pin the version, so installed plugins only update when it changes.
+2. Add release notes to `CHANGELOG.md` and `plugins/kimi/CHANGELOG.md`
 3. Run `npm run gen:commands -- --check && npm run lint && npm test && KIMI_SMOKE_FAKE=1 npm run smoke`
 4. Commit, tag, push

@@ -82,7 +82,7 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 
 - Uses the `coder` role → write-capable, scoped to working directory.
 - `--resume` continues the latest repo session natively (`codex exec resume <id>`); `--fresh` starts clean.
-- `--effort` sets the reasoning effort for the run (accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`; it is passed as `-c model_reasoning_effort=…`, never by editing your config). Without it, crank defaults to `high`, read-only modes to `low`.
+- `--effort` sets the reasoning effort for the run (accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`; it is passed as `-c model_reasoning_effort=…`, never by editing your config). Without it, crank and plan default to `high`, review and challenge to `xhigh`, explore to `low`.
 - Codex runs the crank in its `workspace-write` sandbox (writes confined to the working tree, approvals `never`); network access follows your `~/.codex/config.toml` (`sandbox_workspace_write.network_access`).
 - `--max-cost <usd>` kills the crank when its estimated live cost crosses the budget (reason `max-cost`, exit code 6).
 - `--deep-research` injects a cited Tavily research brief (async task, polled with a 4-minute cap) before cranking.

@@ -51,7 +51,7 @@ test('zcode has no per-run model or effort: rejected up front, never defaulted',
 
   assert.deepEqual(resolveEffort({ mode: 'review', provider: zcodeProvider }), { effort: '', source: 'none' }, 'no mode default');
   assert.throws(() => resolveEffort({ explicit: 'high', mode: 'crank', provider: zcodeProvider }), /no per-run reasoning-effort switch/);
-  assert.deepEqual(resolveEffort({ mode: 'review', provider: getProvider('codex') }), { effort: 'high', source: 'mode-default' }, 'others keep their defaults');
+  assert.deepEqual(resolveEffort({ mode: 'review', provider: getProvider('codex') }), { effort: 'xhigh', source: 'mode-default' }, 'others keep their defaults');
 
   assert.throws(() => zcodeProvider.buildInvocation({ prompt: 'x', effort: 'low' }), /not supported/);
   assert.deepEqual(zcodeProvider.buildInvocation({ prompt: 'x' }).stdin, null, 'prompt travels in argv');

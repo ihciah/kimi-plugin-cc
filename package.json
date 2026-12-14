@@ -1,7 +1,7 @@
 {
   "name": "kimi-plugin-cc",
-  "version": "0.4.0",
-  "description": "Claude Code plugins for Kimi Code, OpenAI Codex and ZCode delegation \u2014 code review, exploration, and task execution",
+  "version": "0.4.1",
+  "description": "Claude Code plugins for Kimi Code, OpenAI Codex and ZCode delegation — code review, exploration, and task execution",
   "type": "module",
   "scripts": {
     "test": "node --test --test-concurrency=1",

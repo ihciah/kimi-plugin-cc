@@ -17,6 +17,7 @@ import {
   codexProvider,
 } from '../plugins/kimi/scripts/lib/providers/codex.mjs';
 import { getProvider, providerOf, agentSessionIdOf, providerNames } from '../plugins/kimi/scripts/lib/providers/index.mjs';
+import { resolveEffort } from '../plugins/kimi/scripts/lib/effort.mjs';
 import { summarizeEvents } from '../plugins/kimi/scripts/lib/transcript.mjs';
 import { invokeAgent } from '../plugins/kimi/scripts/lib/agent.mjs';
 import { parseTelemetry } from '../plugins/kimi/scripts/lib/telemetry.mjs';
@@ -57,6 +58,17 @@ test('codex effort levels are validated against Codex, not Kimi', () => {
   assert.equal(normalizeEffort('XHIGH'), 'xhigh');
   assert.equal(normalizeEffort('minimal'), 'minimal');
   assert.throws(() => normalizeEffort('max'), /Valid levels: none, minimal, low, medium, high, xhigh/);
+});
+
+test('codex reviews and challenges default to xhigh; an explicit --effort still wins', () => {
+  for (const mode of ['review', 'challenge']) {
+    assert.deepEqual(resolveEffort({ mode, provider: codexProvider }), { effort: 'xhigh', source: 'mode-default' }, mode);
+    assert.deepEqual(resolveEffort({ mode, provider: getProvider('kimi') }), { effort: 'high', source: 'mode-default' }, `kimi ${mode} keeps high`);
+    assert.deepEqual(resolveEffort({ mode, off: true, provider: codexProvider }), { effort: '', source: 'none' }, 'the off switch covers overrides');
+  }
+  assert.deepEqual(resolveEffort({ mode: 'crank', provider: codexProvider }), { effort: 'high', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ mode: 'explore', provider: codexProvider }), { effort: 'low', source: 'mode-default' });
+  assert.deepEqual(resolveEffort({ explicit: 'high', mode: 'review', provider: codexProvider }), { effort: 'high', source: 'explicit' });
 });
 
 function fakeExec(map) {
@@ -240,7 +252,7 @@ test('codex review: read-only sandbox, validated JSON, provider-scoped session',
 
   const [run] = runs();
   assert.ok(run.argv.includes('sandbox_mode="read-only"'), 'reviews are sandbox-enforced read-only');
-  assert.ok(run.argv.includes('model_reasoning_effort="high"'), 'review mode defaults to high effort');
+  assert.ok(run.argv.includes('model_reasoning_effort="xhigh"'), 'review mode defaults to xhigh effort');
   assert.match(run.stdin, /# Explore Agent/, 'role prompt composed at the head');
   assert.match(run.stdin, /review this diff/);
   assert.equal(fs.realpathSync(run.cwd), fs.realpathSync(repo));
@@ -248,6 +260,8 @@ test('codex review: read-only sandbox, validated JSON, provider-scoped session',
   const meta = JSON.parse(fs.readFileSync(path.join(data, 'sessions', r.json.sessionId, 'meta.json'), 'utf-8'));
   assert.equal(meta.provider, 'codex');
   assert.equal(meta.agent_session_id, 'thread-fresh-1');
+  assert.equal(meta.effort, 'xhigh');
+  assert.equal(meta.effort_source, 'mode-default');
   assert.equal(meta.status, 'completed');
   assert.equal(meta.telemetry.estimated, false, 'codex reports exact usage');
 

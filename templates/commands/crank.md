@@ -86,10 +86,10 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 - Uses the `coder` role → write-capable, scoped to working directory.
 - `--resume` continues the latest repo session natively ({{resumeCmd}}); `--fresh` starts clean.
 {{#kimi}}
-- `--effort` forces a thinking-effort level for the run (accepts `low`/`medium`/`high`/`xhigh`/`max`; it is applied via `KIMI_MODEL_THINKING_EFFORT`, never by editing your config). Without it, crank defaults to `high`, read-only modes to `low`.
+- `--effort` forces a thinking-effort level for the run (accepts `low`/`medium`/`high`/`xhigh`/`max`; it is applied via `KIMI_MODEL_THINKING_EFFORT`, never by editing your config). Without it, crank and plan default to `{{crankEffort}}`, review and challenge to `{{reviewEffort}}`, explore to `{{exploreEffort}}`.
 {{/kimi}}
 {{#codex}}
-- `--effort` sets the reasoning effort for the run (accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`; it is passed as `-c model_reasoning_effort=…`, never by editing your config). Without it, crank defaults to `high`, read-only modes to `low`.
+- `--effort` sets the reasoning effort for the run (accepts `none`/`minimal`/`low`/`medium`/`high`/`xhigh`; it is passed as `-c model_reasoning_effort=…`, never by editing your config). Without it, crank and plan default to `{{crankEffort}}`, review and challenge to `{{reviewEffort}}`, explore to `{{exploreEffort}}`.
 - Codex runs the crank in its `workspace-write` sandbox (writes confined to the working tree, approvals `never`); network access follows your `~/.codex/config.toml` (`sandbox_workspace_write.network_access`).
 {{/codex}}
 {{#zcode}}

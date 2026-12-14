@@ -16,10 +16,10 @@ allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 /kimi:review-loop                               # uncommitted changes, up to 3 rounds, threshold warning
 /kimi:review-loop --base main                   # everything since the fork point from main (committed + uncommitted)
 /kimi:review-loop --max-rounds 5 --threshold critical
-/kimi:review-loop --effort max
+/kimi:review-loop --effort max                  # deeper rounds than the high default
 ```
 
-Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only).
+Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only). Every round runs at `high` effort unless `--effort` is given.
 
 ## Rules for the whole loop
 

@@ -1,6 +1,6 @@
 {
   "name": "crank",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Crank-loop workflows for Kimi Code — adversarial review, read-only exploration, implementation planning, and task-spec execution",
   "keywords": [
     "review",

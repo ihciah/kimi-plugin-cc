@@ -7,8 +7,9 @@
  *
  * Checks performed:
  *   1. Git working tree clean (no uncommitted changes)
- *   2. Version consistency across package.json, plugin.json,
- *      marketplace.json, kimi.plugin.json, and CHANGELOG.md
+ *   2. Version consistency across every file in VERSION_FILE_SPECS
+ *      (package.json, package-lock.json, each plugin.json, marketplace.json,
+ *      kimi.plugin.json) and a CHANGELOG.md section for that version
  *   3. All .mjs files parse (syntax lint)
  *   4. Unit + integration tests pass
  *   5. Plugin manifest validation (plugin.json, required files)
@@ -29,6 +30,8 @@ import {
   readVersionFiles,
   findVersionDrift,
   computeVersionBump,
+  parseBumpArg,
+  RELEASE_COMMIT_FILES,
   parseRegisteredCommands,
   parseUsageCommands,
   FALLBACK_BROKER_COMMANDS,
@@ -305,8 +308,8 @@ function bumpVersion(current, type) {
 }
 
 async function doBump(newVersion) {
-  // Compute every new file content first; only start writing once all four
-  // files parsed and bumped cleanly, so a failure mid-bump writes nothing.
+  // Compute every new file content first; only start writing once every
+  // version file parsed and bumped cleanly, so a failure mid-bump writes nothing.
   const versionFiles = await readVersionFiles(ROOT);
   const bumped = computeVersionBump(versionFiles, newVersion);
 
@@ -332,8 +335,7 @@ async function main() {
   const dryRun = args.includes('--dry-run');
   const doTag = args.includes('--tag');
   const skipGitClean = args.includes('--skip-git-check');
-  const bumpArg = args.find((a) => a.startsWith('--bump='));
-  const bumpType = bumpArg ? bumpArg.split('=')[1] : null;
+  const bumpType = parseBumpArg(args);
 
   console.log('\n╔══════════════════════════════════════════════════════════╗');
   console.log('║     Kimi Plugin CC — Release Validation CLI              ║');
@@ -402,15 +404,7 @@ async function main() {
     if (dryRun) {
       log('Tag', 'Skipped (dry-run)', 'warn');
     } else {
-      // Stage only the version-bearing files + CHANGELOG so unrelated
-      // dirty files in the working tree are not swept into the commit.
-      await run('git', ['add', '--',
-        'package.json',
-        'plugins/kimi/.claude-plugin/plugin.json',
-        '.claude-plugin/marketplace.json',
-        'kimi.plugin.json',
-        'CHANGELOG.md',
-      ]);
+      await run('git', ['add', '--', ...RELEASE_COMMIT_FILES]);
       await run('git', ['commit', '-m', `release: v${version}`]);
       await run('git', ['tag', `v${version}`]);
       log('Tag', `Created tag v${version}`, 'pass');

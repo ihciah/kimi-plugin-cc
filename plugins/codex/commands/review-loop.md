@@ -16,10 +16,10 @@ allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 /codex:review-loop                               # uncommitted changes, up to 3 rounds, threshold warning
 /codex:review-loop --base main                   # everything since the fork point from main (committed + uncommitted)
 /codex:review-loop --max-rounds 5 --threshold critical
-/codex:review-loop --effort xhigh
+/codex:review-loop --effort high                 # faster, cheaper rounds than the xhigh default
 ```
 
-Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only).
+Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only). Every round runs at `xhigh` effort unless `--effort` is given.
 
 ## Rules for the whole loop
 

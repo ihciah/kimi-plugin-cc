@@ -280,6 +280,9 @@ export const codexProvider = Object.freeze({
   assertSupported: assertCodexSupported,
   effortLevels: EFFORT_LEVELS,
   normalizeEffort,
+  // At `high`, Codex reviews tended to stop after a few files with a progress
+  // summary instead of a finished review; xhigh, Codex's top level, finishes them.
+  modeEffortDefaults: Object.freeze({ review: 'xhigh', challenge: 'xhigh' }),
   modelSelectable: true,
   promptTransport: 'stdin',
   buildInvocation: ({ prompt, model, effort, resumeSessionId, readOnly }) => ({

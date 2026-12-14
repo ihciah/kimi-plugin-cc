@@ -18,6 +18,7 @@ import { zcodeProvider } from './zcode.mjs';
  *   effortLevels             accepted --effort values; empty = the CLI has no
  *                            per-run effort switch (mode defaults are skipped)
  *   normalizeEffort(v)       validate an --effort value (throws)
+ *   modeEffortDefaults?      per-mode overrides of MODE_EFFORT_DEFAULTS (lib/effort.mjs)
  *   modelSelectable          whether a run can pick its model (--model)
  *   promptTransport          'argv' (spill oversized prompts to prompt.md) | 'stdin'
  *   buildInvocation(o)       {args, env, stdin} for one headless run;
