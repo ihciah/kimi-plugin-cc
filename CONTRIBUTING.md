@@ -120,16 +120,16 @@ npm run release:dry   # dry run — all checks, no changes
 npm run release       # full validation (+ optional --bump / --tag / publish)
 ```
 
-The script validates, in order: clean git working tree, `.mjs` syntax lint, unit + integration tests, plugin manifest validation, a broker CLI smoke test, agent/command file validation, and an `npm pack` dry-run. Use `node scripts/release.mjs --bump <patch|minor|major> [--tag]` for the version bump and git tag.
+The script validates, in order: clean git working tree, version consistency (every version file below, plus a `## X.Y.Z` section in `CHANGELOG.md`), `.mjs` syntax lint, unit + integration tests, plugin manifest validation, a broker CLI smoke test, agent/command file validation, and an `npm pack` dry-run. Use `node scripts/release.mjs --bump <patch|minor|major> [--tag]` (or `--bump=<type>`) for the version bump; `--tag` commits the version files and both changelogs as `release: vX.Y.Z` and tags it.
 
-When bumping manually, the version lives in four files — keep them in sync:
+The version lives in these files (`VERSION_FILE_SPECS` in `scripts/lib/release-lib.mjs`); `--bump` updates them all, and when bumping manually keep them in sync:
 
-- `package.json`
-- `plugins/kimi/.claude-plugin/plugin.json`
-- `.claude-plugin/marketplace.json`
+- `package.json` and `package-lock.json`
+- `plugins/<provider>/.claude-plugin/plugin.json` for every provider plugin (`kimi`, `codex`, `zcode`)
+- `.claude-plugin/marketplace.json` (metadata and every plugin entry)
 - `kimi.plugin.json`
 
-Then add release notes to `CHANGELOG.md` (and `plugins/kimi/CHANGELOG.md`), commit, tag `vX.Y.Z`, and push. The marketplace picks up the new version automatically.
+Then add release notes to `CHANGELOG.md` (and `plugins/kimi/CHANGELOG.md`), commit, tag `vX.Y.Z`, and push. Installed copies update only when the version changes: Claude Code keeps a cached plugin until its manifest version differs.
 
 ## Security
 

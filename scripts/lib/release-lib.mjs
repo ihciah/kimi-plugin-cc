@@ -17,11 +17,20 @@ export const PROVIDER_PLUGINS = providerNames();
 // Version sync — every version-bearing file
 // ------------------------------------------------------------------
 
+// package.json comes first: it is the reference version (findVersionDrift).
 export const VERSION_FILE_SPECS = [
   {
     rel: 'package.json',
     getVersions: (json) => [json.version],
     setVersion: (json, v) => { json.version = v; },
+  },
+  {
+    rel: 'package-lock.json',
+    getVersions: (json) => [json.version, json.packages?.['']?.version],
+    setVersion: (json, v) => {
+      json.version = v;
+      if (json.packages?.['']) json.packages[''].version = v;
+    },
   },
   ...PROVIDER_PLUGINS.map((name) => ({
     rel: `plugins/${name}/.claude-plugin/plugin.json`,
@@ -42,6 +51,34 @@ export const VERSION_FILE_SPECS = [
     setVersion: (json, v) => { json.version = v; },
   },
 ];
+
+/**
+ * What a release commit stages: every version-bearing file plus both
+ * changelogs. Derived from VERSION_FILE_SPECS so that a bumped file can
+ * never be left out of the commit (unrelated dirty files stay unstaged).
+ */
+export const RELEASE_COMMIT_FILES = [
+  ...VERSION_FILE_SPECS.map((spec) => spec.rel),
+  'CHANGELOG.md',
+  'plugins/kimi/CHANGELOG.md',
+];
+
+export const BUMP_TYPES = ['patch', 'minor', 'major'];
+
+/**
+ * The bump type from `--bump=<type>` or `--bump <type>`; null without the
+ * flag. Throws on a missing or unknown type instead of silently skipping
+ * or defaulting the bump.
+ */
+export function parseBumpArg(args) {
+  const i = args.findIndex((a) => a === '--bump' || a.startsWith('--bump='));
+  if (i === -1) return null;
+  const type = args[i] === '--bump' ? args[i + 1] : args[i].slice('--bump='.length);
+  if (!BUMP_TYPES.includes(type)) {
+    throw new Error(`--bump expects ${BUMP_TYPES.join('|')}, got ${type === undefined ? 'nothing' : `"${type}"`}`);
+  }
+  return type;
+}
 
 /**
  * Read and parse every version-bearing file under `root`.

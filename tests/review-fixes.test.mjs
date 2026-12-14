@@ -512,3 +512,14 @@ test('#23 lintSource flags unused imports and dynamic builtin imports, ignores g
   assert.ok(!problems.includes('unused import "a"'));
   assert.ok(problems.some((p) => p.includes('dynamic import of builtin node:fs/promises')));
 });
+
+test('lintSource counts a spread as a use but member access with the same name as unused', () => {
+  const src = [
+    "import { LIST, other } from './x.mjs';",
+    "run(['add', '--', ...LIST]);",
+    'console.log(obj.other);',
+  ].join('\n');
+  const problems = lintSource(src);
+  assert.ok(!problems.includes('unused import "LIST"'), 'spread is a use');
+  assert.ok(problems.includes('unused import "other"'), 'obj.other is not a use of the import');
+});

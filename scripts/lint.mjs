@@ -71,7 +71,8 @@ export function lintSource(src) {
     .replace(/\s\/\/\s.*$/gm, '');
   for (const m of src.matchAll(IMPORT_RE)) {
     for (const name of importBindings(m[1])) {
-      const re = new RegExp(`(^|[^\\w$.])${name.replace(/\$/g, '\\$')}(?![\\w$])`);
+      // A preceding `.` is member access (`obj.name`), except a spread (`...name`).
+      const re = new RegExp(`(^|[^\\w$.]|\\.\\.\\.)${name.replace(/\$/g, '\\$')}(?![\\w$])`);
       if (!re.test(code)) problems.push(`unused import "${name}"`);
     }
   }
