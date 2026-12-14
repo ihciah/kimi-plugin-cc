@@ -31,7 +31,6 @@ export const PROVIDERS = {
       P: '',
       envPrefix: 'KIMI',
       effortLevels: 'low|medium|high|xhigh|max',
-      maxEffort: 'max',
       exampleModel: 'kimi-code/k3',
       headless: '`kimi -p`',
       resumeCmd: '`kimi --session <id>`',
@@ -48,7 +47,6 @@ export const PROVIDERS = {
       P: ' --provider codex',
       envPrefix: 'CODEX',
       effortLevels: 'none|minimal|low|medium|high|xhigh',
-      maxEffort: 'xhigh',
       exampleModel: 'gpt-5-codex',
       headless: '`codex exec`',
       resumeCmd: '`codex exec resume <id>`',
@@ -57,7 +55,7 @@ export const PROVIDERS = {
     },
   },
   // ZCode has no per-run --model/--effort: templates drop those parts with
-  // {{^zcode}}…{{/zcode}}, so effortLevels/maxEffort/exampleModel are absent
+  // {{^zcode}}…{{/zcode}}, so effortLevels/exampleModel are absent
   // on purpose (a stray use fails generation).
   zcode: {
     dir: 'plugins/zcode/commands',

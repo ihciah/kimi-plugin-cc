@@ -80,7 +80,7 @@ How it differs from `/kimi:*`:
 
 - **Runtime**: `codex exec --json` (prompt on stdin); resume is native (`codex exec resume <thread>`, handoff `codex resume <thread>`). `CODEX_CLI_BIN` pins a binary.
 - **Real sandboxing**: read-only commands (`review`, `review-loop`, `challenge`, `explore`, `plan`, the review gate) run in Codex's `read-only` sandbox; cranks run in `workspace-write` (writes confined to the working tree). Approvals are always `never` — runs are unattended.
-- **`--effort`** takes Codex's levels: `none|minimal|low|medium|high|xhigh`.
+- **`--effort`** takes Codex's levels: `none|minimal|low|medium|high|xhigh`. Without it, the same per-mode defaults as Kimi apply: review/challenge run `xhigh`, crank/plan `high`, explore `low`.
 - **Telemetry** uses the exact token usage Codex reports.
 - **Sessions are per provider**: `/codex:status`/`/codex:result` without an id only see Codex sessions, and `--continue-session` never crosses providers. The review gate has its own toggle (`/codex:setup --enable-review-gate`).
 
@@ -152,7 +152,7 @@ One simple first run is:
 
 ### `/kimi:review`
 
-Runs an adversarial, read-only bug hunt on your current work. Kimi assumes the change has defects, reads the surrounding code, and reports only issues it can back with a concrete failing scenario (`scenario` field, required for `critical`/`warning`) — no style nits. An empty findings list is a valid result. Reviews run at `high` thinking effort by default (`--effort` overrides).
+Runs an adversarial, read-only bug hunt on your current work. Kimi assumes the change has defects, reads the surrounding code, and reports only issues it can back with a concrete failing scenario (`scenario` field, required for `critical`/`warning`) — no style nits. An empty findings list is a valid result. Reviews run at `xhigh` thinking effort by default (`--effort` overrides).
 
 > [!NOTE]
 > Code review especially for multi-file changes might take a while. It's generally recommended to run it in the background.
@@ -458,7 +458,7 @@ default_effort = "high"
 Notes:
 
 - `--effort` accepts `low` / `medium` / `high` / `xhigh` / `max`. Allegretto members and above unlock K3's 1M-token context window.
-- Per crank, `/kimi:crank --model <alias>` overrides the model and `--effort <level>` forces a thinking level (applied via `KIMI_MODEL_THINKING_EFFORT` — your config is never edited). Without `--effort`, modes get sensible defaults: review/challenge/explore run `low`, crank/plan run `high` (disable with `KIMI_EFFORT_DEFAULTS=off`).
+- Per crank, `/kimi:crank --model <alias>` overrides the model and `--effort <level>` forces a thinking level (applied via `KIMI_MODEL_THINKING_EFFORT` — your config is never edited). Without `--effort`, modes get sensible defaults: review/challenge run `xhigh`, crank/plan run `high`, explore runs `low` (disable with `KIMI_EFFORT_DEFAULTS=off`).
 - Library docs come from Context7 by default (versioned, LLM-optimized snippets); `--docs-provider firecrawl` switches back to scrape-based extraction.
 - Switching models invalidates the existing prompt cache, so the first run after a switch costs more input tokens.
 - Context-injection caps default to K3-sized values and are overridable via env: `KIMI_CTX_CAP_CONTEXT_BYTES` (16K), `KIMI_CTX_CAP_DOCS_BYTES` (8K), `KIMI_CTX_CAP_RESEARCH_BYTES` (4K), `KIMI_CTX_CAP_PATTERNS_BYTES` (6K). Drop them back to 8K/4K/2K/3K on 256K tiers.

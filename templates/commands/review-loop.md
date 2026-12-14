@@ -16,11 +16,11 @@ allowed-tools: [Bash, Read, Edit, Write, Grep, Glob]
 /{{provider}}:review-loop --base main                   # everything since the fork point from main (committed + uncommitted)
 /{{provider}}:review-loop --max-rounds 5 --threshold critical
 {{^zcode}}
-/{{provider}}:review-loop --effort {{maxEffort}}
+/{{provider}}:review-loop --effort high                 # faster, cheaper rounds than the xhigh default
 {{/zcode}}
 ```
 
-Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only).
+Defaults: `--max-rounds 3`, `--threshold warning` (findings at `warning` or `critical` must be handled; `info` is reported only).{{^zcode}} Every round runs at `xhigh` effort unless `--effort` is given.{{/zcode}}
 
 ## Rules for the whole loop
 

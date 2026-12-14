@@ -82,7 +82,7 @@ allowed-tools: [Bash, Read, Write, Edit, Task]
 
 - Uses the `coder` role → write-capable, scoped to working directory.
 - `--resume` continues the latest repo session natively (`kimi --session <id>`); `--fresh` starts clean.
-- `--effort` forces a thinking-effort level for the run (accepts `low`/`medium`/`high`/`xhigh`/`max`; it is applied via `KIMI_MODEL_THINKING_EFFORT`, never by editing your config). Without it, crank defaults to `high`, read-only modes to `low`.
+- `--effort` forces a thinking-effort level for the run (accepts `low`/`medium`/`high`/`xhigh`/`max`; it is applied via `KIMI_MODEL_THINKING_EFFORT`, never by editing your config). Without it, crank and plan default to `high`, review and challenge to `xhigh`, explore to `low`.
 - `--max-cost <usd>` kills the crank when its estimated live cost crosses the budget (reason `max-cost`, exit code 6).
 - `--deep-research` injects a cited Tavily research brief (async task, polled with a 4-minute cap) before cranking.
 - `--docs-provider context7|firecrawl` picks the library-docs source (Context7 default).

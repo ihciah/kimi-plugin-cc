@@ -16,15 +16,16 @@ export function effortNormalizer(levels) {
 }
 
 /**
- * Per-mode defaults: review/challenge and execution modes think hard;
- * exploration thinks cheap. A default is only applied when the provider
- * accepts that level (a CLI without a per-run effort switch gets none).
- * An explicit --effort always wins; the off switch (--effort-default off /
- * KIMI_EFFORT_DEFAULTS=off) restores no-default.
+ * Per-mode defaults: review/challenge think hardest (at `high`, reviews tend
+ * to stop after a few files with a progress summary instead of a finished
+ * review); execution modes think hard; exploration thinks cheap. A default is
+ * only applied when the provider accepts that level (a CLI without a per-run
+ * effort switch gets none). An explicit --effort always wins; the off switch
+ * (--effort-default off / KIMI_EFFORT_DEFAULTS=off) restores no-default.
  */
 export const MODE_EFFORT_DEFAULTS = {
-  review: 'high',
-  challenge: 'high',
+  review: 'xhigh',
+  challenge: 'xhigh',
   explore: 'low',
   crank: 'high',
   plan: 'high',

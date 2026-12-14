@@ -84,9 +84,9 @@ test('the explore role defers the output format to the task (no file/line vs top
   assert.doesNotMatch(role, /objects with `severity` \(info\/warning\/critical\), `file`, `line`/);
 });
 
-test('review and challenge think hard by default', () => {
-  assert.equal(resolveEffort({ mode: 'review' }).effort, 'high');
-  assert.equal(resolveEffort({ mode: 'challenge' }).effort, 'high');
+test('review and challenge think hardest by default', () => {
+  assert.equal(resolveEffort({ mode: 'review' }).effort, 'xhigh');
+  assert.equal(resolveEffort({ mode: 'challenge' }).effort, 'xhigh');
   assert.equal(resolveEffort({ mode: 'explore' }).effort, 'low');
 });
 
