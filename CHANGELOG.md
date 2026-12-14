@@ -1,6 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.1
+
+> Codex (`/codex:*`) and ZCode (`/zcode:*`) plugins on a shared provider
+> layer, Kimi Code 2.x support, the adversarial review loop with `xhigh`
+> review effort, and a hardening sweep over 0.4.0.
 
 ### ZCode support (`/zcode:*`)
 

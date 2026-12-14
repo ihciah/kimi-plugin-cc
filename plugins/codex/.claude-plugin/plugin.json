@@ -1,6 +1,6 @@
 {
   "name": "codex",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Use OpenAI Codex from Claude Code to review code, explore codebases, or delegate tasks — the same commands as /kimi, driven by the Codex CLI.",
   "author": {
     "name": "ihciah",
